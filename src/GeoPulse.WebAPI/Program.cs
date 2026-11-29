@@ -3,6 +3,7 @@ using GeoPulse.Infrastructure;
 using GeoPulse.WebAPI.Analytics;
 using GeoPulse.WebAPI.Health;
 using GeoPulse.WebAPI.Reports;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.FileProviders;
 #if DEBUG
 using OpenTelemetry.Resources;
@@ -34,7 +35,14 @@ var connectionString = builder.Configuration.GetConnectionString(DatabaseConfigu
 builder.Services.AddGeoPulseInfrastructure(connectionString);
 
 // Аналитика читается из ClickHouse; контроллер и отчёты работают через интерфейс-порт.
-builder.Services.AddSingleton<IMonthlyProductionReader, ClickHouseAnalyticsService>();
+// CachedMonthlyProductionReader поверх реального сервиса: кэш (30 с) + защита от cache stampede
+// + SemaphoreSlim(2,2) на число одновременных SQL-запросов к ClickHouse (снятие Code 241).
+builder.Services.AddMemoryCache();
+builder.Services.AddSingleton<ClickHouseAnalyticsService>();
+builder.Services.AddSingleton<IMonthlyProductionReader>(sp =>
+    new CachedMonthlyProductionReader(
+        sp.GetRequiredService<ClickHouseAnalyticsService>(),
+        sp.GetRequiredService<IMemoryCache>()));
 
 // Отчёты: загрузка данных и два независимых генератора форматов.
 builder.Services.AddScoped<ReportDataLoader>();
