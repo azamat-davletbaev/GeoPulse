@@ -2,18 +2,18 @@ namespace GeoPulse.Tests.Unit;
 
 /// <summary>
 /// Юнит-тесты формирования вектора признаков прогноза: порядок и формулы строго
-/// совпадают с ml/train_forecast.py (FEATURES), поэтому проверяем канонический порядок
-/// на известной истории.
+/// совпадают с ml/train_forecast.py (FEATURES), признаки — по суточному дебиту плюс
+/// накопленные отборы и относительный темп падения за 3 месяца.
 /// </summary>
 public sealed class ForecastFeaturesTests
 {
     [Fact]
     public void Build_WithKnownHistory_ComputesFeaturesInCanonicalOrder()
     {
-        double[] oil = { 100, 110, 120, 130, 140, 150 };
-        double[] water = { 10, 12, 14, 16, 18, 20 };
+        double[] oilRate = { 100, 110, 120, 130, 140, 150 };
+        double[] waterRate = { 10, 12, 14, 16, 18, 20 };
 
-        var features = ForecastFeatures.Build(oil, water, targetMonth: 7);
+        var features = ForecastFeatures.Build(oilRate, waterRate, cumOil: 1000, cumLiquid: 1200, targetMonth: 7);
 
         Assert.Equal(ForecastFeatures.FeatureCount, features.Length);
         Assert.Equal(150f, features[0], 3); // oil_lag_1
@@ -25,6 +25,9 @@ public sealed class ForecastFeaturesTests
         Assert.Equal(150f / 140f, features[6], 3); // oil_trend
         Assert.Equal(-0.5f, features[7], 3); // sin(2*pi*7/12)
         Assert.Equal((float)Math.Cos(2 * Math.PI * 7 / 12), features[8], 3); // cos_month
+        Assert.Equal(1000f, features[9], 1); // cum_oil
+        Assert.Equal(1200f, features[10], 1); // cum_liquid
+        Assert.Equal(-0.25f, features[11], 3); // decline_rate_3 = 1 - 150/120
     }
 
     [Fact]

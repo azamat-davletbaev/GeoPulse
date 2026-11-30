@@ -34,55 +34,126 @@
           <button type="button" id="scope-field" class="segmented-btn active">По месторождению</button>
           <button type="button" id="scope-well" class="segmented-btn">По скважине</button>
         </div>
+        <div class="segmented" role="group" aria-label="Режим расчёта">
+          <button type="button" id="mode-retro" class="segmented-btn active">Ретропрогноз (2016-04 — 2016-09)</button>
+          <button type="button" id="mode-current" class="segmented-btn">Прогноз от конца истории</button>
+        </div>
         <select id="well-select" class="select" hidden aria-label="Скважина"></select>
       </div>
     </section>
 
     <section class="card">
-      <h3>Добыча — факт и прогноз</h3>
+      <h3>Динамика добычи и кривые падения</h3>
+      <p id="forecast-note" class="chart-note"></p>
       <div class="chart-wrap">
         <div id="forecastChart" class="chart-host"></div>
         <div id="forecastChart-skeleton" class="skeleton" aria-hidden="true"></div>
       </div>
-      <p id="forecast-metrics" class="forecast-metrics" hidden></p>
+      <!-- Ползунок базового окна аппроксимации Арпса: границы окна уходят в /api/forecast
+           (arpsStart/arpsEnd), выбранный интервал подсвечен на графике областью markArea. -->
+      <div class="range-control" id="arps-range" hidden>
+        <div class="range-head">
+          <span class="range-title">Окно аппроксимации Арпса</span>
+          <span class="range-summary" id="arps-range-label">—</span>
+        </div>
+        <div class="range-track">
+          <div class="range-fill" id="arps-fill"></div>
+          <input type="range" class="range-input" id="arps-start" min="0" max="1" step="1" value="0"
+                 aria-label="Начало окна аппроксимации Арпса">
+          <input type="range" class="range-input" id="arps-end" min="0" max="1" step="1" value="1"
+                 aria-label="Конец окна аппроксимации Арпса">
+        </div>
+        <div class="range-foot">
+          <span class="range-limit" id="arps-start-label">—</span>
+          <span class="range-limit" id="arps-end-label">—</span>
+        </div>
+        <button type="button" class="button button-secondary range-reset" id="arps-reset" disabled>
+          Сбросить на авто-выбор
+        </button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h3>Характеристика вытеснения (ВНФ)</h3>
+      <p id="wor-note" class="chart-note">
+        Полулогарифмический график: ВНФ = Q<sub>воды</sub>/Q<sub>нефти</sub> от накопленной нефти
+        (метод Назарова–Сипачёва) на всей истории разработки — от начала добычи до экономического
+        предела. Участок тренда выбирается ползунком, точку пересечения с пределом Wc = 98 % и ОИЗ
+        пересчитывает сервер.
+      </p>
+      <div class="chart-wrap chart-wrap-wor">
+        <div id="worChart" class="chart-host"></div>
+        <div id="worChart-skeleton" class="skeleton" aria-hidden="true"></div>
+      </div>
+      <!-- Ползунок участка прямолинейного тренда ВНФ: границы уходят в /api/forecast
+           (worStart/worEnd), точки окна подсвечиваются, R² и ОИЗ пересчитываются. -->
+      <div class="range-control" id="wor-range" hidden>
+        <div class="range-head">
+          <span class="range-title">Участок тренда ВНФ</span>
+          <span class="range-summary" id="wor-range-label">—</span>
+        </div>
+        <div class="range-track">
+          <div class="range-fill" id="wor-fill"></div>
+          <input type="range" class="range-input" id="wor-start" min="0" max="1" step="1" value="0"
+                 aria-label="Начало участка тренда ВНФ">
+          <input type="range" class="range-input" id="wor-end" min="0" max="1" step="1" value="1"
+                 aria-label="Конец участка тренда ВНФ">
+        </div>
+        <div class="range-foot">
+          <span class="range-limit" id="wor-start-label">—</span>
+          <span class="range-limit" id="wor-end-label">—</span>
+        </div>
+        <button type="button" class="button button-secondary range-reset" id="wor-reset" disabled>
+          Сбросить на авто-выбор
+        </button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h3>Промысловые показатели</h3>
+      <div id="forecast-metrics" class="metric-grid" hidden></div>
+      <p id="metrics-empty" class="chart-note" hidden>Показатели недоступны для выбранного режима.</p>
     </section>
 
     <section id="forecast-placeholder" class="card placeholder" hidden>
       <h3>Прогноз недоступен</h3>
-      <p>ML-сервис прогноза ещё не развёрнут или временно недоступен. Фактическая добыча показана выше.</p>
+      <p>ML-сервис прогноза ещё не развёрнут или временно недоступен.</p>
       <button type="button" id="retry" class="button">Повторить</button>
     </section>
 
-    <!-- Статичный блок-описание: текст не зависит от ответов API, поэтому карточка
-         не скрывается и не перерисовывается forecast.js. Класс .card — тот же, что
-         у остальных блоков вкладок (.plan — только абзацные отступы в forecast.css). -->
+    <!-- Статичный блок-описание: текст не зависит от ответов API. -->
     <section class="card plan">
       <h3>Как работает прогноз</h3>
       <p>
-        <strong>Модель.</strong> Две модели градиентного бустинга CatBoost с лаговыми
-        признаками: одна прогнозирует добычу нефти, вторая — обводнённость. Ряды помесячные,
-        поэтому прогноз строится итеративно на 6 месяцев: предсказанные нефть и вода
-        подставляются обратно в признаки следующего шага.
+        <strong>Промышленный гибрид.</strong> Эталонный расчёт — детерминированные кривые падения
+        Арпса (DCA) и характеристика вытеснения по водонефтяному фактору (ВНФ, метод
+        Назарова–Сипачёва). Дополняет их Physics-Informed модель CatBoost (ONNX). Все кривые — в
+        среднесуточном дебите работающей скважины q = V/(t<sub>раб</sub>/24), м³/сут.
       </p>
       <p>
-        <strong>Обучение.</strong> Обучение — офлайн, в Python: временной ряд Volve делится
-        на train и отложенную выборку (последние 6 месяцев каждой скважины). Метрики качества —
-        MAE и MAPE по нефти и обводнённости — показываются под графиком. Готовые модели
-        сериализуются в формат ONNX.
+        <strong>Физика.</strong> Объёмы нормируются на время работы (on_stream_hrs), поэтому простои
+        и ПРС не выглядят как падение дебита. Базовый фонд без ГТМ только затухает — модель не может
+        «воскресить» остановленную скважину: если на дату прогноза фонд остановлен, прогноз строго 0.
       </p>
       <p>
-        <strong>Инференс.</strong> ONNX-файлы загружаются в WebAPI через
-        Microsoft.ML.OnnxRuntime: эндпоинт /api/forecast формирует признаки, выполняет
-        инференс и отдаёт прогноз вместе с фактом. Python на проде не нужен — только обученные
-        файлы моделей.
+        <strong>Арпс + ВНФ.</strong> На стабильном участке (8–12 месяцев с отработакой ≥ 500 ч)
+        подбираются параметры q(t) = q<sub>i</sub>/(1 + b·D<sub>i</sub>·t)<sup>1/b</sup> (0 ≤ b ≤ 0.8)
+        и тренд ln(ВНФ) = A + B·Q<sub>н.нак</sub>. Прогноз ведётся до экономического предела
+        (обводнённость 98% или 5 м³/сут); остаточные извлекаемые запасы (ОИЗ) интегрируются до него.
       </p>
       <p>
-        <strong>Результат на интерфейсе.</strong> Фактическая кривая дополняется пунктирным
-        прогнозом нефти и воды на полгода вперёд, с границей на дате последнего фактического месяца.
+        <strong>Базовые участки — ползунками.</strong> Как в модулях промыслового анализа, окно
+        аппроксимации Арпса и участок прямолинейного тренда ВНФ можно выбрать вручную: ползунки под
+        графиками подсвечивают выбранный интервал, а параметры падения, R², точка экономического
+        предела и ОИЗ пересчитываются на сервере. Кнопка «Сбросить на авто-выбор» возвращает автоподбор.
+      </p>
+      <p>
+        <strong>Валидация.</strong> Режим «Ретропрогноз» отсекает историю за 6 месяцев до остановки
+        и сравнивает прогноз с фактом — карточка показателей выводит MAE и MAPE для Арпс+ВНФ и
+        CatBoost.
       </p>
     </section>
 
-    <!-- Ошибка загрузки факта: скелетон скрывается, показывается текст и кнопка повтора. -->
     <div id="forecast-error" class="error error-block" role="alert" hidden>
       <p id="error-text"></p>
       <button type="button" id="error-retry" class="button button-secondary">Повторить</button>

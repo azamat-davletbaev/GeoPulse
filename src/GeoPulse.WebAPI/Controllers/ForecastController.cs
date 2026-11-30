@@ -23,6 +23,12 @@ namespace GeoPulse.WebAPI.Controllers
 
         /// <summary>Прогноз по месторождению (wellId не задан) или по одной скважине.</summary>
         /// <param name="wellId">Внутренний идентификатор скважины; не задан — прогноз по месторождению.</param>
+        /// <param name="mode">Режим: retro (ретропрогноз-валидация, по умолчанию) или current (от конца истории).</param>
+        /// <param name="cutoffDate">Дата отсечки истории "yyyy-MM"; перекрывает автовыбор по режиму.</param>
+        /// <param name="arpsStart">Начало окна аппроксимации Арпса "yyyy-MM" (ползунок); не задано — автоподбор.</param>
+        /// <param name="arpsEnd">Конец окна аппроксимации Арпса "yyyy-MM" (ползунок); не задано — автоподбор.</param>
+        /// <param name="worStart">Начало участка тренда ВНФ "yyyy-MM" (ползунок); не задано — автоподбор по R².</param>
+        /// <param name="worEnd">Конец участка тренда ВНФ "yyyy-MM" (ползунок); не задано — автоподбор по R².</param>
         /// <param name="cancellationToken">Токен отмены.</param>
         [HttpGet]
         [ProducesResponseType(typeof(ForecastResponseDto), StatusCodes.Status200OK)]
@@ -30,6 +36,12 @@ namespace GeoPulse.WebAPI.Controllers
         [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status503ServiceUnavailable)]
         public async Task<ActionResult<ForecastResponseDto>> GetForecast(
             [FromQuery] int? wellId,
+            [FromQuery] string? mode,
+            [FromQuery] string? cutoffDate,
+            [FromQuery] string? arpsStart,
+            [FromQuery] string? arpsEnd,
+            [FromQuery] string? worStart,
+            [FromQuery] string? worEnd,
             CancellationToken cancellationToken)
         {
             if (!_forecast.IsAvailable)
@@ -48,7 +60,8 @@ namespace GeoPulse.WebAPI.Controllers
                     statusCode: StatusCodes.Status404NotFound);
             }
 
-            var result = await _forecast.ForecastAsync(wellId, cancellationToken);
+            var result = await _forecast.ForecastAsync(
+                wellId, mode, cutoffDate, arpsStart, arpsEnd, worStart, worEnd, cancellationToken);
             return Ok(result);
         }
     }

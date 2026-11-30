@@ -1,9 +1,10 @@
 {
-  "oilMae": 2743.1196,
-  "oilMape": 65.6049,
-  "waterCutMae": 0.132274,
-  "waterCutMape": 10.582,
+  "oilMae": 44.664,
+  "oilMape": 16.7267,
+  "waterCutMae": 0.052971,
+  "waterCutMape": 6.9778,
   "horizonMonths": 6,
+  "target": "oil_decline_factor",
   "featureOrder": [
     "oil_lag_1",
     "oil_lag_2",
@@ -13,8 +14,11 @@
     "oil_roll_mean_3",
     "oil_trend",
     "sin_month",
-    "cos_month"
+    "cos_month",
+    "cum_oil",
+    "cum_liquid",
+    "decline_rate_3"
   ],
-  "trainMonths": 235,
+  "trainMonths": 230,
   "holdoutMonths": 30
 }
