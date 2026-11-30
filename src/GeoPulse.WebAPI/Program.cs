@@ -1,6 +1,7 @@
 using System.Reflection;
 using GeoPulse.Infrastructure;
 using GeoPulse.WebAPI.Analytics;
+using GeoPulse.WebAPI.Forecast;
 using GeoPulse.WebAPI.Health;
 using GeoPulse.WebAPI.Reports;
 using Microsoft.Extensions.Caching.Memory;
@@ -51,6 +52,19 @@ builder.Services.AddSingleton<CsvReportWriter>();
 
 // /health проверяет PostgreSQL через пробу, а не через DbContext напрямую.
 builder.Services.AddScoped<IDatabaseHealthProbe, DatabaseHealthProbe>();
+
+// ML-прогноз: две ONNX-модели (нефть + обводнённость) и метрики валидации из Models/.
+// InferenceSession живёт внутри singleton-обёртки OnnxForecastModel; при отсутствии файлов
+// моделей IsAvailable=false и /api/forecast вернёт 503, не роняя приложение.
+// Модели регистрируются как keyed-сервисы ("oil"/"watercut") и инжектятся в ForecastService.
+builder.Services.AddKeyedSingleton<IForecastModel>("oil", (_, _) =>
+    new OnnxForecastModel(Path.Combine(AppContext.BaseDirectory, "Models", "oil_forecast.onnx")));
+builder.Services.AddKeyedSingleton<IForecastModel>("watercut", (_, _) =>
+    new OnnxForecastModel(Path.Combine(AppContext.BaseDirectory, "Models", "watercut_forecast.onnx")));
+builder.Services.AddSingleton(ForecastMetricsLoader.Load(
+    Path.Combine(AppContext.BaseDirectory, "Models", "forecast_metrics.json")));
+// Scoped, а не singleton: ForecastService зависит от scoped IWellRepository (EF Core DbContext).
+builder.Services.AddScoped<ForecastService>();
 
 #if DEBUG
 // OpenTelemetry-трейсинг — ТОЛЬКО локальная разработка. Двойная защита:

@@ -1,0 +1,6 @@
+catboost>=1.2.10
+onnx>=1.16.0
+onnxruntime>=1.19.0
+pandas>=2.2.0
+numpy>=1.26.0
+openpyxl>=3.1.0

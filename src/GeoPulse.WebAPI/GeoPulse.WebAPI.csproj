@@ -24,6 +24,9 @@
     <!-- Экспортёр метрик Prometheus: endpoint /metrics в exposition-формате.
          Наружу путь закрыт в Caddyfile — scrape выполняет Prometheus из compose-сети. -->
     <PackageReference Include="prometheus-net.AspNetCore" Version="8.2.1" />
+    <!-- ONNX Runtime: инференс CatBoost-моделей прогноза добычи (CPU Execution Provider
+         включён в базовый пакет). Модели генерируются офлайн в ml/train_forecast.py. -->
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.32.0" />
   </ItemGroup>
 
   <ItemGroup>
@@ -55,6 +58,23 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
     </Content>
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Артефакты ML-прогноза (генерируются ml/train_forecast.py): модели и метрики должны
+         попадать и в локальный вывод, и в финальный Docker-образ (Dockerfile копирует
+         /app/publish целиком, поэтому CopyToPublishDirectory достаточно). -->
+    <Content Include="Models\oil_forecast.onnx">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
+    <Content Include="Models\watercut_forecast.onnx">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
+    <!-- forecast_metrics.json уже включён SDK по умолчанию как Content (все *.json), поэтому
+         не Include, а Update — задаём только копирование в вывод/публикацию. -->
+    <Content Update="Models\forecast_metrics.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

@@ -124,3 +124,9 @@
 .forecast .plan p:last-child {
   margin-bottom: 0;
 }
+
+.forecast-metrics {
+  margin-top: 12px;
+  font-size: 13px;
+  color: var(--muted);
+}

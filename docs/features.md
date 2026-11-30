@@ -55,8 +55,9 @@
 | --- | --- |
 | Переключатель области | «По месторождению» / «По скважине»; во втором режиме появляется `<select>` со списком скважин. |
 | Факт | Помесячная добыча нефти и воды (левая ось) и газа (правая ось) — те же `GET /api/wells` и `GET /api/Analytics/monthly`. |
-| Прогноз | Запрашиваются `GET /api/Forecast/field` или `GET /api/Forecast/wells/{wellId}`. **Этих эндпоинтов в WebAPI пока нет** (контроллера `Forecast` в `src/GeoPulse.WebAPI/Controllers` не существует), поэтому страница показывает блок «Прогноз недоступен» с кнопкой «Повторить». Это заявленное поведение: `forecast.js` ловит ошибку и считает её ожидаемой. Страница оставлена как заготовка под ML-сервис. |
-| «План внедрения прогноза» | Статическая карточка под графиком (`forecast.html`, класс `card plan`): CatBoost → ONNX — CatBoost с лаговыми признаками, офлайн-обучение в Python (train 2008–2015 + holdout, MAE/MAPE), экспорт модели в ONNX и инференс в рантайме WebAPI через `Microsoft.ML.OnnxRuntime` (единая ML-стратегия проекта, ONNX-инференс в .NET), эндпоинт `/api/forecast`; на графике факт дополняется пунктирным прогнозом на полгода. Текст не зависит от API, `forecast.js` этот блок не трогает. |
+| Прогноз | `GET /api/forecast` (без параметра — месторождение, `?wellId=` — скважина). Возвращает фактические точки, 6 прогнозных точек (нефть и вода), границу факта/прогноза и метрики MAE/MAPE. Факт рисуется сплошной линией, прогноз — пунктиром с отсечкой последнего фактического месяца. |
+| Метрики модели | Строка под графиком: MAE/MAPE по нефти и обводнённости из `Models/forecast_metrics.json`. |
+| «Как работает прогноз» | Статическая карточка под графиком (`forecast.html`, класс `card plan`): две CatBoost-модели (нефть + обводнённость), офлайн-обучение в Python (`ml/train_forecast.py`), экспорт в ONNX и инференс в WebAPI через `Microsoft.ML.OnnxRuntime`. |
 
 ### 1.4 Страница «О проекте» (`/about.html`)
 
@@ -85,6 +86,7 @@
 | GET | `/api/wells/{npdWellBoreCode:int}/production/{date}` | `date` (`yyyy-MM-dd`) | `ProductionRecordDto` | 400 (дата не парсится), 404 (нет записи) |
 | GET | `/api/Analytics/monthly` | `wellId` **или** `wellCode` (ровно один) | `MonthlyProductionDto[]`: `year`, `month`, `oilVolSum`, `gasVolSum`, `waterVolSum`, `waterInjectionVolSum`, `onStreamHrsSum`, `daysCount` | 400 (не передан ни один параметр), 404 (скважина не найдена) |
 | GET | `/api/Analytics/summary` | — | `ProductionSummaryDto`: `totalOilVol`, `totalGasVol`, `totalWaterVol`, `totalWaterInjectionVol`, `totalOnStreamHrs`, `totalDays` | — |
+| GET | `/api/forecast` | `wellId` (необязательный) — внутренний id скважины | `ForecastResponseDto`: `actual` (`year`/`month`/`oil`/`water`), `forecast` (6 точек `year`/`month`/`oil`/`water`), `boundary` (`year`/`month`), `metrics` (`oilMae`/`oilMape`/`waterCutMae`/`waterCutMape`) | 503 (модель не загружена), 404 (скважина не найдена) |
 | GET | `/api/Reports/monthly.xlsx` | — | файл `monthly_YYYY-MM-DD.xlsx`, листы «Сводка», «Помесячно», «По скважинам» | — |
 | GET | `/api/Reports/monthly.csv` | — | файл `monthly_YYYY-MM-DD.csv`, `text/csv`, UTF-8 с BOM | — |
 | GET | `/api/Reports/wells/{npdWellBoreCode:int}.xlsx` | `npdWellBoreCode` — код ствола в НПД | файл `well_{npdWellBoreCode}_YYYY-MM-DD.xlsx`, листы «Скважина», «Помесячно» | 404 |
@@ -239,6 +241,5 @@ FROM gp.production_daily FINAL
 3. **`/health` не проверяет ClickHouse и Kafka.** Страница может вернуть 200 при недоступной аналитике (тогда `/api/Analytics/*` падает с 500). **План:** `/health` расширяется полем `clickhouse`: проба `http://clickhouse:8123/ping`, значения `up`|`down`; 503 при недоступности CH **не** поднимается (аналитика деградирует, сервис жив). Проверка `deploy.sh` по подстроке `"database":"up"` не ломается — поле добавляется рядом. Отдельная задача, не входит в ADR-016.
 4. **Число 526 агрегатов и 15 634 строки** подтверждены на текущем стенде: 15 634 — `count()` по `gp.production_daily`/`daily_production`, 526 — число строк ответа `GET /api/Analytics/monthly` (агрегат считается на лету, предвычисленной таблицы нет). Совпадут ли они на другой версии датасета Volve — [УТОЧНИТЬ].
 5. **`Analytics` принимает два идентификатора.** `/api/Analytics/monthly` поддерживает и `wellId`, и `wellCode` (прежний контракт); остальные ресурсы скважины адресуются только кодом НПД. **Решение:** фронтенд переводится на `wellCode` (политика ADR-013), затем `wellId` удаляется отдельным ADR. Триггер: следующая ML-фича.
-6. **Страница «Прогноз» — заготовка.** `web/forecast.js` обращается к `/api/Forecast/field` и `/api/Forecast/wells/{wellId}`, но контроллера нет: страница показывает «Прогноз недоступен». Эндпоинты и контракт появятся в задаче по ML-прогнозу; удалять страницу не планируется.
 
-Последняя сверка с кодом: 2026-11-10
+Последняя сверка с кодом: 2026-11-29

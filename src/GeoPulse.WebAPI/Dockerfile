@@ -37,5 +37,9 @@ RUN for i in 1 2 3; do apt-get update && break || sleep 10; done \
     && rm -rf /var/lib/apt/lists/*
 USER app
 
+# Модели прогноза (Models/oil_forecast.onnx, Models/watercut_forecast.onnx) и метрики
+# (Models/forecast_metrics.json) попадают в образ через <Content CopyToPublishDirectory>
+# в src/GeoPulse.WebAPI/GeoPulse.WebAPI.csproj: `dotnet publish` кладёт их в /app/publish/Models,
+# а COPY ниже переносит их в финальный слой. Отдельного COPY не требуется.
 COPY --from=publish /app/publish .
 ENTRYPOINT ["dotnet", "GeoPulse.WebAPI.dll"]

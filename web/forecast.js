@@ -6,6 +6,7 @@
 (function () {
   const {
     fetchJson,
+    formatNumber,
     mapLimit,
     monthKey,
     PALETTE,
@@ -14,12 +15,9 @@
     whenFontsReady
   } = window.GeoPulse;
 
-  // Ожидаемые пути ML-эндпоинта прогноза. Контракт будет финализирован при его
-  // развёртывании — здесь задокументированная точка входа.
-  const FORECAST_ENDPOINTS = {
-    field: '/api/Forecast/field',
-    well: (wellId) => `/api/Forecast/wells/${wellId}`
-  };
+  // Единый ML-эндпоинт прогноза: без wellId — по месторождению, с wellId — по скважине.
+  const FORECAST_ENDPOINT = (wellId) =>
+    wellId == null ? '/api/forecast' : `/api/forecast?wellId=${wellId}`;
 
   // Газ заметно больше нефти/воды по объёму, поэтому выносим его на правую ось.
   const OIL_WATER_AXIS = {
@@ -105,10 +103,10 @@
       .sort((a, b) => a.year - b.year || a.month - b.month);
   }
 
-  // Приводим ответ ML-эндпоинта к { labels, oil, water } (120 точек по месяцам).
+  // Приводим ответ /api/forecast к { labels, oil, water, metrics }.
   // null — контракт не совпал; считаем прогноз недоступным.
   function parseForecast(data) {
-    const points = Array.isArray(data) ? data : (data && data.points);
+    const points = Array.isArray(data) ? data : (data && data.forecast);
     if (!Array.isArray(points) || points.length === 0) {
       return null;
     }
@@ -130,14 +128,15 @@
       water.push(Number(point.water) || 0);
     }
 
-    return labels.length > 0 ? { labels, oil, water } : null;
+    const metrics = data && data.metrics ? data.metrics : null;
+    return labels.length > 0 ? { labels, oil, water, metrics } : null;
   }
 
   async function fetchForecast() {
-    const url = currentScope === 'field'
-      ? FORECAST_ENDPOINTS.field
-      : FORECAST_ENDPOINTS.well(Number(document.getElementById('well-select').value));
-    const data = await fetchJson(url);
+    const wellId = currentScope === 'field'
+      ? null
+      : Number(document.getElementById('well-select').value);
+    const data = await fetchJson(FORECAST_ENDPOINT(wellId));
     return parseForecast(data);
   }
 
@@ -164,6 +163,8 @@
       );
     }
 
+    renderMetrics(forecast ? forecast.metrics : null);
+
     return whenFontsReady().then(() => {
       chart = echarts.init(document.getElementById('forecastChart'));
       chart.setOption(lineChartOption(labels, series, {
@@ -173,6 +174,27 @@
 
       showChartSkeleton(false);
     });
+  }
+
+  // Метрики модели (MAE/MAPE по нефти и обводнённости) — строка под графиком.
+  function renderMetrics(metrics) {
+    const el = document.getElementById('forecast-metrics');
+    if (el === null) {
+      return;
+    }
+    const oilMae = metrics ? Number(metrics.oilMae) : NaN;
+    const oilMape = metrics ? Number(metrics.oilMape) : NaN;
+    const wcMae = metrics ? Number(metrics.waterCutMae) : NaN;
+    const wcMape = metrics ? Number(metrics.waterCutMape) : NaN;
+    if (![oilMae, oilMape, wcMae, wcMape].every(Number.isFinite)) {
+      el.hidden = true;
+      return;
+    }
+    el.hidden = false;
+    el.textContent =
+      `Качество модели на отложенных 6 месяцах: нефть — MAE ${formatNumber(oilMae)} м³/мес, ` +
+      `MAPE ${formatNumber(oilMape)} %; обводнённость — MAE ${wcMae.toFixed(3).replace('.', ',')}, ` +
+      `MAPE ${formatNumber(wcMape)} %`;
   }
 
   function setPlaceholder(visible) {

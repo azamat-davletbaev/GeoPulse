@@ -23,3 +23,5 @@ data/Volve_Well_technical_data/*
 TestResults/
 backup/
 *.trx
+# CatBoost генерирует каталог catboost_info при каждом обучении (ml/train_forecast.py).
+catboost_info/

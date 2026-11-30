@@ -21,6 +21,7 @@ global using GeoPulse.Messaging;
 global using GeoPulse.Tests.TestHelpers;
 global using GeoPulse.WebAPI.Analytics;
 global using GeoPulse.WebAPI.Controllers;
+global using GeoPulse.WebAPI.Forecast;
 global using GeoPulse.WebAPI.Health;
 global using GeoPulse.WebAPI.Models.Api;
 global using GeoPulse.WebAPI.Models.Reports;
