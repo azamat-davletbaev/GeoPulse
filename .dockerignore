@@ -11,3 +11,6 @@ data/*
 !data/Volve_Well_technical_data/
 data/Volve_Well_technical_data/*
 !data/Volve_Well_technical_data/WellWellbore/
+# Данные SODIR для GeoPulse.Sodir.Ingestion (CSV-датасеты).
+!data/sodir/
+!data/sodir/**

@@ -35,5 +35,8 @@ builder.Services.AddSingleton<TopicProvisioner>();
 
 builder.Services.AddHostedService<ProductionConsumerService>();
 
+// Второй читатель — отдельный топик SODIR в том же процессе (без нового контейнера).
+builder.Services.AddHostedService<SodirConsumerWorker>();
+
 using var host = builder.Build();
 await host.RunAsync();

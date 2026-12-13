@@ -1,4 +1,5 @@
 using System.Reflection;
+using GeoPulse.AI;
 using GeoPulse.Infrastructure;
 using GeoPulse.WebAPI.Analytics;
 using GeoPulse.WebAPI.Forecast;
@@ -34,6 +35,9 @@ var connectionString = builder.Configuration.GetConnectionString(DatabaseConfigu
     ?? DatabaseConfiguration.DefaultConnectionString;
 
 builder.Services.AddGeoPulseInfrastructure(connectionString);
+
+// AI-абстракции (IChatClient, IEmbeddingGenerator) и Qdrant для RAG-поиска по описаниям.
+builder.Services.AddGeoPulseAI(builder.Configuration);
 
 // Аналитика читается из ClickHouse; контроллер и отчёты работают через интерфейс-порт.
 // CachedMonthlyProductionReader поверх реального сервиса: кэш (30 с) + защита от cache stampede

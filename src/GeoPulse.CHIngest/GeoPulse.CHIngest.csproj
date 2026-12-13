@@ -12,6 +12,7 @@
     <ProjectReference Include="..\GeoPulse.Infrastructure\GeoPulse.Infrastructure.csproj" />
     <ProjectReference Include="..\GeoPulse.Messaging\GeoPulse.Messaging.csproj" />
     <ProjectReference Include="..\GeoPulse.ClickHouse\GeoPulse.ClickHouse.csproj" />
+    <ProjectReference Include="..\GeoPulse.AI\GeoPulse.AI.csproj" />
   </ItemGroup>
 
   <ItemGroup>

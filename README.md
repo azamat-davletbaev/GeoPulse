@@ -16,6 +16,7 @@ GeoPulse — демонстрационная веб-система монито
 - **ClickHouse.Client**, **Confluent.Kafka**, **ExcelDataReader**, **ClosedXML**, **Swashbuckle**
 - **CatBoost** (офлайн-обучение в Python) → **ONNX** + **Microsoft.ML.OnnxRuntime** (инференс в .NET) — гибридный прогноз добычи (Арпс+ВНФ + ML)
 - **Leaflet** + **ECharts** — карта и графики (локальные vendor-файлы, без CDN)
+- **Qdrant** + **Microsoft.Extensions.AI** — векторный поиск и RAG по описаниям месторождений SODIR; локально Ollama (`qwen3:8b`, `nomic-embed-text`, профиль `local-ai`, ROCm), в проде DeepSeek + OpenAI-совместимый embedding
 - **Docker Compose**, **Caddy 2.8** (авто-HTTPS), **GitHub Actions** (CI/CD, образы в ghcr.io)
 
 ## Возможности
@@ -25,6 +26,7 @@ GeoPulse — демонстрационная веб-система монито
 - **Отчёты**: сводка и график по месторождению, выгрузка `monthly.xlsx` (листы «Сводка», «Помесячно», «По скважинам»), `monthly.csv` и персональный отчёт по скважине `wells/{wellId}.xlsx`.
 - **Гибридный прогноз добычи (промышленный стандарт)**: кривые падения Арпса (DCA) + характеристика вытеснения по ВНФ (метод Назарова–Сипачёва) с расчётом остаточных извлекаемых запасов (ОИЗ) до экономического предела (обводнённость 98% / 5 м³/сут) и Physics-Informed CatBoost → ONNX. Расчёт в среднесуточном дебите работающей скважины (м³/сут), правило остановленного фонда (нулевой базовый прогноз без «воскрешения»), режимы «ретропрогноз» и «от конца истории» (`GET /api/forecast?mode=&cutoffDate=`). Два графика (динамика добычи и полулогарифмическая характеристика вытеснения на всей истории разработки) и карточка промысловых показателей со сравнением точности Арпс+ВНФ и CatBoost; базовые участки тренда — окно аппроксимации Арпса и участок ВНФ — выбираются интерактивными ползунками с пересчётом параметров и ОИЗ на сервере.
 - **REST API**: скважины, карточка скважины, страница суточной добычи с фильтром по датам и пагинацией, траектория в WGS84, аналитика из ClickHouse, Swagger, `/health`.
+- **SODIR + RAG**: загрузка открытых данных SODIR (`data/sodir/`) в отдельный контур Kafka → PostgreSQL/ClickHouse; справочник стволов, помесячная добыча по месторождениям и поиск по описаниям месторождений (`GET /api/documents/search`, `POST /api/documents/ask`).
 - **Событийный импорт**: Excel + текстовые выгрузки WITSML → Kafka → PostgreSQL/ClickHouse, идемпотентная запись, DLQ с причинами отказов.
 - **Эксплуатация**: `docker compose`-стек с healthcheck'ами, деплой по SSH с health-gate и откатом по тегу образа, скрипт бэкапа PostgreSQL.
 
@@ -48,8 +50,12 @@ PostgreSQL public.* ──▶ WebAPI ──▶ web/ (Leaflet + ECharts) ──�
 git clone https://github.com/azamat-davletbaev/GeoPulse.git
 cd GeoPulse
 docker compose up -d --build
-dotnet run --project src/GeoPulse.Ingestion.Service   # первичный импорт данных
+dotnet run --project src/GeoPulse.Ingestion.Service   # первичный импорт Volve
+dotnet run --project src/GeoPulse.Sodir.Ingestion     # опционально: импорт SODIR (CSV → sodir-ingest)
 ```
+
+Локальные LLM/эмбеддинги для RAG (Ollama, ROCm) запускаются отдельным профилем:
+`docker compose --profile local-ai up -d ollama` и затем `ollama pull qwen3:8b` / `ollama pull nomic-embed-text`.
 
 Приложение: <http://localhost:5146/> (Swagger — `/swagger`, Kafka UI — <http://localhost:8080>).
 

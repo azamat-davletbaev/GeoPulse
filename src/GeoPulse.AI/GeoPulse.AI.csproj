@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\GeoPulse.Core\GeoPulse.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Единые AI-абстракции: IChatClient и IEmbeddingGenerator<string, Embedding<float>>.
+         Клиент — OpenAI-совместимый (Ollama локально / DeepSeek в проде). -->
+    <PackageReference Include="Microsoft.Extensions.AI" Version="10.11.1" />
+    <PackageReference Include="Microsoft.Extensions.AI.OpenAI" Version="10.11.1" />
+    <!-- Векторное хранилище: коллекция geopulse_docs (768 dims) + payload full-text индекс. -->
+    <PackageReference Include="Qdrant.Client" Version="1.20.1" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.Abstractions" Version="10.0.14" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.Binder" Version="10.0.14" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.14" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.14" />
+  </ItemGroup>
+
+</Project>

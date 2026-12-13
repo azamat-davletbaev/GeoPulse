@@ -26,6 +26,9 @@ namespace GeoPulse.Infrastructure
         /// <summary>Метаданные траекторий (забой TD).</summary>
         public DbSet<WellTrajectoryMetaEntity> WellTrajectoryMeta => Set<WellTrajectoryMetaEntity>();
 
+        /// <summary>Справочник стволов SODIR (development + exploration).</summary>
+        public DbSet<SodirWellboreEntity> SodirWellbores => Set<SodirWellboreEntity>();
+
         /// <inheritdoc />
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
@@ -94,6 +97,28 @@ namespace GeoPulse.Infrastructure
                     .HasForeignKey<WellTrajectoryMetaEntity>(meta => meta.WellId)
                     .HasConstraintName("fk_well_trajectory_meta_wells")
                     .OnDelete(DeleteBehavior.Cascade);
+            });
+
+            modelBuilder.Entity<SodirWellboreEntity>(builder =>
+            {
+                builder.ToTable("sodir_wellbores");
+                builder.HasKey(wellbore => wellbore.Id);
+                builder.Property(wellbore => wellbore.NpdWellBoreCode).IsRequired();
+                builder.HasIndex(wellbore => wellbore.NpdWellBoreCode).IsUnique();
+                builder.Property(wellbore => wellbore.WellboreName).HasMaxLength(200).IsRequired();
+                builder.Property(wellbore => wellbore.WellName).HasMaxLength(200).IsRequired();
+                builder.Property(wellbore => wellbore.Operator).HasMaxLength(200).IsRequired();
+                builder.Property(wellbore => wellbore.ProductionLicence).HasMaxLength(50);
+                builder.Property(wellbore => wellbore.Status).HasMaxLength(50);
+                builder.Property(wellbore => wellbore.Purpose).HasMaxLength(50);
+                builder.Property(wellbore => wellbore.Content).HasMaxLength(50);
+                builder.Property(wellbore => wellbore.WellType).HasMaxLength(50);
+                builder.Property(wellbore => wellbore.Category).HasMaxLength(20).IsRequired();
+                builder.Property(wellbore => wellbore.Field).HasMaxLength(100);
+                builder.Property(wellbore => wellbore.Discovery).HasMaxLength(200);
+                builder.Property(wellbore => wellbore.GeodeticDatum).HasMaxLength(50);
+                builder.Property(wellbore => wellbore.MainArea).HasMaxLength(100);
+                builder.Property(wellbore => wellbore.DrillingFacility).HasMaxLength(200);
             });
 
             ApplySnakeCaseNames(modelBuilder);

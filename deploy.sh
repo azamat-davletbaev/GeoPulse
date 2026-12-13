@@ -47,7 +47,7 @@ MIGRATOR_NAME="${MIGRATOR_NAME:-geopulse-migrator}"
 TOPIC_PARTITIONS="${TOPIC_PARTITIONS:-3}"
 PG_CONTAINER="${PG_CONTAINER:-geopulse-postgres}"
 CORE_CONTAINERS=(
-  geopulse-postgres geopulse-kafka geopulse-clickhouse
+  geopulse-postgres geopulse-kafka geopulse-clickhouse geopulse-qdrant
   geopulse-consumer geopulse-chingest
   geopulse-webapi geopulse-caddy
 )
@@ -341,7 +341,7 @@ apply_migrations
 # создание нужно только чтобы заранее зафиксировать партиции (3, как NUM_PARTITIONS).
 # ----------------------------------------------------------------------------
 log "7/10 Топики Kafka"
-for topic in production-daily production-daily-dlq; do
+for topic in production-daily production-daily-dlq sodir-ingest sodir-ingest-dlq; do
   create_topic "$topic"
 done
 log "Список топиков:"

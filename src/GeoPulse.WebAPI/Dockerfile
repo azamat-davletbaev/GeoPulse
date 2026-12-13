@@ -14,6 +14,7 @@ WORKDIR /src
 COPY ["src/GeoPulse.WebAPI/GeoPulse.WebAPI.csproj", "src/GeoPulse.WebAPI/"]
 COPY ["src/GeoPulse.Infrastructure/GeoPulse.Infrastructure.csproj", "src/GeoPulse.Infrastructure/"]
 COPY ["src/GeoPulse.ClickHouse/GeoPulse.ClickHouse.csproj", "src/GeoPulse.ClickHouse/"]
+COPY ["src/GeoPulse.AI/GeoPulse.AI.csproj", "src/GeoPulse.AI/"]
 COPY ["src/GeoPulse.Core/GeoPulse.Core.csproj", "src/GeoPulse.Core/"]
 RUN dotnet restore "src/GeoPulse.WebAPI/GeoPulse.WebAPI.csproj"
 

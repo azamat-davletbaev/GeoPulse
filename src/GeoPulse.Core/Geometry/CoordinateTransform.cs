@@ -65,6 +65,29 @@ namespace GeoPulse.Core.Geometry
         }
 
         /// <summary>
+        /// Преобразует геодезические координаты ED50 (широта/долгота в градусах) в WGS84.
+        /// Используется для датасета SODIR (файлы wellbore_* хранят wlbNsDecDeg/wlbEwDecDeg
+        /// в датуме ED50). Преобразование — то же, что и для траекторий: ECEF(ED50) →
+        /// 7-параметрический Helmert EPSG:1613 → WGS84.
+        /// </summary>
+        public static (double Latitude, double Longitude) Ed50DegreesToWgs84(double ed50LatDeg, double ed50LonDeg)
+        {
+            var (x, y, z) = GeodeticToEcef(ed50LatDeg * DegToRad, ed50LonDeg * DegToRad, 0.0, Ed50A, Ed50InvF);
+
+            var (xt, yt, zt) = HelmertPositionVector(
+                x, y, z,
+                HelmertDx, HelmertDy, HelmertDz,
+                HelmertRxArcSec * ArcSecToRad,
+                HelmertRyArcSec * ArcSecToRad,
+                HelmertRzArcSec * ArcSecToRad,
+                HelmertScalePpm);
+
+            var (wgsLat, wgsLon) = EcefToGeodetic(xt, yt, zt, Wgs84A, Wgs84InvF);
+
+            return (wgsLat * RadToDeg, wgsLon * RadToDeg);
+        }
+
+        /// <summary>
         /// Обратная проекция Transverse Mercator (UTM): Easting/Northing → геодезические
         /// координаты (радианы) на заданном эллипсоиде. Формулы Snyder (1987), p. 63.
         /// </summary>

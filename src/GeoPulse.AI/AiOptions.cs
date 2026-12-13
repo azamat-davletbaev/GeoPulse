@@ -1,0 +1,53 @@
+namespace GeoPulse.AI
+{
+    /// <summary>
+    /// Настройки чат-модели (секция AI:Chat). Локально — Ollama (qwen3:8b),
+    /// в проде — DeepSeek (deepseek-chat); оба OpenAI-совместимы.
+    /// </summary>
+    public sealed class AiChatOptions
+    {
+        /// <summary>OpenAI-совместимый endpoint (например http://ollama:11434/v1 или https://api.deepseek.com/v1).</summary>
+        public string Endpoint { get; set; } = "http://localhost:11434/v1";
+
+        /// <summary>API-ключ (для Ollama не требуется — допускается любое значение).</summary>
+        public string ApiKey { get; set; } = "ollama";
+
+        /// <summary>Имя модели.</summary>
+        public string Model { get; set; } = "qwen3:8b";
+    }
+
+    /// <summary>
+    /// Настройки генератора эмбеддингов (секция AI:Embedding). Локально — Ollama
+    /// (nomic-embed-text, 768), в проде — настраиваемый OpenAI-совместимый endpoint.
+    /// </summary>
+    public sealed class AiEmbeddingOptions
+    {
+        /// <summary>OpenAI-совместимый endpoint.</summary>
+        public string Endpoint { get; set; } = "http://localhost:11434/v1";
+
+        /// <summary>API-ключ.</summary>
+        public string ApiKey { get; set; } = "ollama";
+
+        /// <summary>Имя модели эмбеддингов.</summary>
+        public string Model { get; set; } = "nomic-embed-text";
+
+        /// <summary>Размерность вектора (должна совпадать с коллекцией Qdrant).</summary>
+        public int Dimensions { get; set; } = 768;
+    }
+
+    /// <summary>Настройки подключения к Qdrant (секция Qdrant).</summary>
+    public sealed class QdrantOptions
+    {
+        /// <summary>Хост Qdrant.</summary>
+        public string Host { get; set; } = "localhost";
+
+        /// <summary>gRPC-порт (6334).</summary>
+        public int Port { get; set; } = 6334;
+
+        /// <summary>Использовать HTTPS.</summary>
+        public bool UseHttps { get; set; }
+
+        /// <summary>Имя коллекции документов.</summary>
+        public string Collection { get; set; } = "geopulse_docs";
+    }
+}

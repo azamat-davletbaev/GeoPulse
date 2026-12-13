@@ -245,4 +245,30 @@ producer.Produce(topic, new Message<string, string> { Key = key, Value = value }
 4. **Число таблиц PostgreSQL.** Реализовано 5 таблиц (`wells`, `daily_production`, `well_locations`, `well_trajectories`, `well_trajectory_meta`); ранее существовавшая `analytics.monthly_production` удалена как неиспользуемая. Нужны ли в PostgreSQL дополнительные сущности из исходного набора Volve (отчёты бурения, перфорации, керн) — [УТОЧНИТЬ].
 5. **Ретраи и мониторинг DLQ.** Автоматического ретрая/переупаковки DLQ и алертов по её размеру в коде нет. Нужен ли отдельный процесс разбора — [УТОЧНИТЬ].
 
-Последняя сверка с кодом: 2026-11-10
+## 7. Контур SODIR (справочные данные + RAG)
+
+Параллельно контуру Volve добавлен отдельный поток открытых данных SODIR (`data/sodir/`). Он **не пересекается** с `production-daily` и прогнозами:
+
+```
+data/sodir/*.csv ─▶ GeoPulse.Sodir.Ingestion (one-shot, profiles: init)
+                        │ ED50→WGS84, публикация
+                        ▼
+                  Kafka "sodir-ingest" (+ "sodir-ingest-dlq")
+                        ├─▶ SodirConsumerWorker (в GeoPulse.Consumer) ─▶ PostgreSQL sodir_wellbores
+                        └─▶ SodirCHIngestWorker (в GeoPulse.CHIngest)
+                                ├─▶ ClickHouse gp.field_production_monthly
+                                └─▶ Qdrant geopulse_docs (эмбеддинги 768d)
+```
+
+| Элемент | Роль |
+| --- | --- |
+| `GeoPulse.Sodir.Ingestion` | парсит `wellbore_development_all.csv`, `wellbore_exploration_all.csv`, `field_production_monthly.csv`, `field_description.csv`; координаты ED50 → WGS84; публикует `sodir.wellbore`, `sodir.field.production.monthly`, `sodir.field.description` в `sodir-ingest` |
+| `SodirConsumerWorker` | второй hosted service в `GeoPulse.Consumer`; upsert `sodir_wellbores` (`ON CONFLICT (npd_well_bore_code) DO UPDATE`) |
+| `SodirCHIngestWorker` | второй hosted service в `GeoPulse.CHIngest`; пишет `gp.field_production_monthly` (`ReplacingMergeTree`), описания чанкует и индексирует в Qdrant |
+| `GeoPulse.AI` | общие AI-абстракции: `IChatClient`, `IEmbeddingGenerator<string, Embedding<float>>` (Microsoft.Extensions.AI, OpenAI-совместимые endpoint'ы), `Qdrant.Client` |
+
+- **Векторное хранилище — Qdrant** (коллекция `geopulse_docs`, 768 dims, payload-индекс на `content`). PointId — детерминированный UUID от `"{fldNpdidField}:{heading}:{chunkIndex}"`, читаемый `source_ref` хранится в payload для идемпотентных upsert.
+- **AI-провайдеры**: локально — Ollama (`qwen3:8b`, `nomic-embed-text`, профиль `local-ai`, ROCm); в проде — DeepSeek (`deepseek-chat`) + настраиваемый OpenAI-совместимый embedding (`AI:Embedding:*`).
+- **Новые эндпоинты**: `GET /api/documents/search`, `POST /api/documents/ask` (RAG по описаниям месторождений).
+
+Последняя сверка с кодом: 2026-12-13

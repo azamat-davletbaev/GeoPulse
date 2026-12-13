@@ -108,6 +108,24 @@ services:
       start_period: 10s
     # Порт наружу не публикуем.
 
+  # Векторное хранилище RAG (коллекция geopulse_docs, 768 dims). Только внутренняя сеть:
+  # gRPC 6334 / HTTP 6333 доступны сервисам по имени qdrant.
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: geopulse-qdrant
+    restart: unless-stopped
+    environment:
+      QDRANT__SERVICE__GRPC_PORT: "6334"
+    volumes:
+      - qdrantdata:/qdrant/storage
+    mem_limit: 450m
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/6333'"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
   consumer:
     image: ghcr.io/${OWNER:-azamat-davletbaev}/geopulse-consumer:${DOCKER_TAG:-latest}
     container_name: geopulse-consumer
@@ -117,6 +135,8 @@ services:
       Kafka__BootstrapServers: kafka:29092
       Kafka__Topic: production-daily
       Kafka__DlqTopic: production-daily-dlq
+      Kafka__SodirTopic: sodir-ingest
+      Kafka__SodirDlqTopic: sodir-ingest-dlq
     # 256m — общий бюджет .NET-сервисов: рабочий набор маленький, лимит держим
     # как запас под GC при пиковой нагрузке (сервер 2 ГБ RAM).
     mem_limit: 256m
@@ -136,6 +156,15 @@ services:
       Kafka__BootstrapServers: kafka:29092
       Kafka__Topic: production-daily
       Kafka__DlqTopic: production-daily-dlq
+      Kafka__SodirTopic: sodir-ingest
+      Kafka__SodirDlqTopic: sodir-ingest-dlq
+      Qdrant__Host: qdrant
+      Qdrant__Port: "6334"
+      Qdrant__Collection: geopulse_docs
+      AI__Embedding__Endpoint: ${AI_EMBEDDING_ENDPOINT:-https://api.deepseek.com/v1}
+      AI__Embedding__ApiKey: ${AI_EMBEDDING_API_KEY:-}
+      AI__Embedding__Model: ${AI_EMBEDDING_MODEL:-deepseek-embedding}
+      AI__Embedding__Dimensions: "768"
     # Тот же бюджет 256m, что у consumer: пакетная запись в ClickHouse даёт
     # всплески аллокаций — лимит оставляет запас под GC.
     mem_limit: 256m
@@ -145,6 +174,8 @@ services:
       postgres:
         condition: service_healthy
       clickhouse:
+        condition: service_healthy
+      qdrant:
         condition: service_healthy
 
   webapi:
@@ -156,6 +187,17 @@ services:
       ASPNETCORE_URLS: http://+:5146
       ConnectionStrings__CoreDb: Host=postgres;Port=5432;Database=${POSTGRES_DB:-geopulse_core};Username=${POSTGRES_USER:-geopulse};Password=${POSTGRES_PASSWORD}
       ConnectionStrings__ClickHouse: Host=clickhouse;Port=8123;Database=${CLICKHOUSE_DB:-gp};Username=${CLICKHOUSE_USER:-geopulse};Password=${CLICKHOUSE_PASSWORD}
+      # RAG: Qdrant + DeepSeek (чат) + настраиваемый OpenAI-совместимый embedding-провайдер.
+      Qdrant__Host: qdrant
+      Qdrant__Port: "6334"
+      Qdrant__Collection: geopulse_docs
+      AI__Chat__Endpoint: https://api.deepseek.com/v1
+      AI__Chat__Model: deepseek-chat
+      AI__Chat__ApiKey: ${DEEPSEEK_API_KEY:-}
+      AI__Embedding__Endpoint: ${AI_EMBEDDING_ENDPOINT:-https://api.deepseek.com/v1}
+      AI__Embedding__ApiKey: ${AI_EMBEDDING_API_KEY:-}
+      AI__Embedding__Model: ${AI_EMBEDDING_MODEL:-deepseek-embedding}
+      AI__Embedding__Dimensions: "768"
     # 256m, как у consumer/chingest: запас под GC и JIT в пике — отчёты
     # (xlsx/csv) и агрегаты по добыче собираются в памяти.
     mem_limit: 256m
@@ -163,6 +205,8 @@ services:
       postgres:
         condition: service_healthy
       clickhouse:
+        condition: service_healthy
+      qdrant:
         condition: service_healthy
     # Проверка работоспособности через «живой» эндпоинт: GET /health отвечает
     # 200 + {"database":"up"} либо 503 + {"database":"down"} (см.
@@ -208,6 +252,17 @@ services:
       # Пути к данным (Volve:ProductionWorkbook / Volve:WellboreRoot) запечены в образ
       # и берутся из appsettings.json; переопределяем только адрес Kafka.
       Kafka__BootstrapServers: kafka:29092
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  # Одноразовый импорт SODIR (CSV → Kafka sodir-ingest): docker compose run --rm sodir-ingestion.
+  sodir-ingestion:
+    image: ghcr.io/${OWNER:-azamat-davletbaev}/geopulse-sodir-ingestion:${DOCKER_TAG:-latest}
+    profiles: ["init"]
+    environment:
+      Kafka__BootstrapServers: kafka:29092
+      Kafka__Topic: sodir-ingest
     depends_on:
       kafka:
         condition: service_healthy
@@ -316,6 +371,7 @@ services:
 volumes:
   pgdata:
   chdata:
+  qdrantdata:
   caddy_data:
   caddy_config:
   # Данные Prometheus (TSDB, ретеншн 7 дней) и Grafana (пользователи, дашборды).

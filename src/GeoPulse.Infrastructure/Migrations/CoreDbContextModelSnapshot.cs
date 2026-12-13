@@ -97,6 +97,137 @@ namespace GeoPulse.Infrastructure.Migrations
                     b.ToTable("daily_production", (string)null);
                 });
 
+            modelBuilder.Entity("GeoPulse.Infrastructure.Entities.SodirWellboreEntity", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("Category")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("category");
+
+                    b.Property<DateOnly?>("CompletionDate")
+                        .HasColumnType("date")
+                        .HasColumnName("completion_date");
+
+                    b.Property<string>("Content")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
+                        .HasColumnName("content");
+
+                    b.Property<string>("Discovery")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("discovery");
+
+                    b.Property<string>("DrillingFacility")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("drilling_facility");
+
+                    b.Property<DateOnly?>("EntryDate")
+                        .HasColumnType("date")
+                        .HasColumnName("entry_date");
+
+                    b.Property<string>("Field")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("field");
+
+                    b.Property<double?>("FinalVerticalDepth")
+                        .HasColumnType("double precision")
+                        .HasColumnName("final_vertical_depth");
+
+                    b.Property<string>("GeodeticDatum")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
+                        .HasColumnName("geodetic_datum");
+
+                    b.Property<double?>("KellyBushElevation")
+                        .HasColumnType("double precision")
+                        .HasColumnName("kelly_bush_elevation");
+
+                    b.Property<double?>("KickOffPoint")
+                        .HasColumnType("double precision")
+                        .HasColumnName("kick_off_point");
+
+                    b.Property<double?>("Latitude")
+                        .HasColumnType("double precision")
+                        .HasColumnName("latitude");
+
+                    b.Property<double?>("Longitude")
+                        .HasColumnType("double precision")
+                        .HasColumnName("longitude");
+
+                    b.Property<string>("MainArea")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("main_area");
+
+                    b.Property<int>("NpdWellBoreCode")
+                        .HasColumnType("integer")
+                        .HasColumnName("npd_well_bore_code");
+
+                    b.Property<string>("Operator")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("operator");
+
+                    b.Property<string>("ProductionLicence")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
+                        .HasColumnName("production_licence");
+
+                    b.Property<string>("Purpose")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
+                        .HasColumnName("purpose");
+
+                    b.Property<string>("Status")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
+                        .HasColumnName("status");
+
+                    b.Property<double?>("TotalDepth")
+                        .HasColumnType("double precision")
+                        .HasColumnName("total_depth");
+
+                    b.Property<double?>("WaterDepth")
+                        .HasColumnType("double precision")
+                        .HasColumnName("water_depth");
+
+                    b.Property<string>("WellName")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("well_name");
+
+                    b.Property<string>("WellType")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
+                        .HasColumnName("well_type");
+
+                    b.Property<string>("WellboreName")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("wellbore_name");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("NpdWellBoreCode")
+                        .IsUnique();
+
+                    b.ToTable("sodir_wellbores", (string)null);
+                });
+
             modelBuilder.Entity("GeoPulse.Infrastructure.Entities.WellEntity", b =>
                 {
                     b.Property<int>("Id")

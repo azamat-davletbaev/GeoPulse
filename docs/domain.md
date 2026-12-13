@@ -281,4 +281,24 @@ ENGINE = ReplacingMergeTree ORDER BY npd_well_bore_code
 5. **Совпадение устья и первой точки траектории.** Устье берётся из `well_locations` (сид), а не из первого замера траектории. Совпадают ли они для всех стволов — [УТОЧНИТЬ].
 6. **`days_count` в агрегате** — это `count()` строк `production_daily`, а не число суток с `on_stream_hrs > 0`. Если в датасете есть строки с нулевыми объёмами, «дней с данными» будет больше, чем «дней работы» — [УТОЧНИТЬ], ожидаемое ли это поведение.
 
-Последняя сверка с кодом: 2026-11-10
+## 8. Данные SODIR
+
+| Хранилище | Что хранит | Ключ |
+| --- | --- | --- |
+| PostgreSQL `sodir_wellbores` | справочник стволов (development + exploration): имя, оператор, лицензия, поле, статус, TVD/MD, глубина воды, координаты WGS84 | `npd_well_bore_code` (уникальный) |
+| ClickHouse `gp.field_production_monthly` | помесячная добыча по information carrier: нефть/NGL/конденсат/OE/вода (млн Sm³), газ (млрд Sm³) | `(npd_information_carrier, year, month)` |
+| Qdrant `geopulse_docs` | чанки описаний месторождений из `field_description.csv` (и будущие PDF/XML-отчёты), вектор 768d | `source_ref` в payload, PointId = UUID от `source_ref` |
+
+Маппинг колонок (фактические заголовки CSV):
+
+| Назначение | wellbore_* | field_production_monthly | field_description |
+| --- | --- | --- | --- |
+| NPD-код | `wlbNpdidWellbore` | `prfNpdidInformationCarrier` | `fldNpdidField` |
+| Имя | `wlbWellboreName` / `wlbWell` | `prfInformationCarrier` | `fldName` |
+| Поле / оператор | `wlbField` / `wlbDrillingOperator` | — | — |
+| Глубины | `wlbFinalVerticalDepth` (TVD), `wlbTotalDepth` (MD) | — | — |
+| Координаты (ED50 → WGS84) | `wlbNsDecDeg`, `wlbEwDecDeg` | — | — |
+| Объёмы | — | `prfPrdOilNetMillSm3`, `prfPrdGasNetBillSm3`, `prfPrdProducedWaterInFieldMillSm3`, `prfPrdCondensateNetMillSm3` | — |
+| Текст | — | — | `fldDescriptionHeading`, `fldDescriptionText` |
+
+Последняя сверка с кодом: 2026-12-13

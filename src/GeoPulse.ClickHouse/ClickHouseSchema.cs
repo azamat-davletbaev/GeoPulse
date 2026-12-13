@@ -19,6 +19,9 @@ namespace GeoPulse.ClickHouse
         /// <summary>Справочник скважин в ClickHouse.</summary>
         public const string WellsTable = "gp.wells";
 
+        /// <summary>Таблица помесячной добычи SODIR по information carrier.</summary>
+        public const string FieldProductionMonthlyTable = "gp.field_production_monthly";
+
         /// <summary>Создание базы, если её нет.</summary>
         public const string CreateDatabaseSql = "CREATE DATABASE IF NOT EXISTS gp";
 
@@ -58,6 +61,25 @@ namespace GeoPulse.ClickHouse
             "avg_wht Float64," +
             "dp_choke_size Float64" +
             ") ENGINE = ReplacingMergeTree ORDER BY (npd_well_bore_code, date)";
+
+        /// <summary>
+        /// Помесячная добыча SODIR по information carrier (месторождение/открытие).
+        /// Единицы: нефть/NGL/конденсат/OE/вода — млн Sm³, газ — млрд Sm³.
+        /// Дедупликация — по ключу (npd_information_carrier, year, month).
+        /// </summary>
+        public const string CreateFieldProductionMonthlySql =
+            "CREATE TABLE IF NOT EXISTS gp.field_production_monthly (" +
+            "npd_information_carrier UInt32," +
+            "carrier_name String," +
+            "year UInt16," +
+            "month UInt8," +
+            "oil_net_mill_sm3 Float64," +
+            "gas_net_bill_sm3 Float64," +
+            "ngl_net_mill_sm3 Float64," +
+            "condensate_net_mill_sm3 Float64," +
+            "oe_net_mill_sm3 Float64," +
+            "produced_water_mill_sm3 Float64" +
+            ") ENGINE = ReplacingMergeTree ORDER BY (npd_information_carrier, year, month)";
 
         /// <summary>
         /// Выполняет переданные DDL-операторы в одном соединении в указанном порядке.

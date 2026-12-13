@@ -113,6 +113,8 @@ jobs:
             dockerfile: src/GeoPulse.CHIngest/Dockerfile
           - name: ingestion
             dockerfile: src/GeoPulse.Ingestion.Service/Dockerfile
+          - name: sodir-ingestion
+            dockerfile: src/GeoPulse.Sodir.Ingestion/Dockerfile
     steps:
       - name: Checkout
         uses: actions/checkout@v4

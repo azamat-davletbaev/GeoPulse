@@ -1,4 +1,5 @@
 using Confluent.Kafka;
+using GeoPulse.AI;
 using GeoPulse.CHIngest;
 using GeoPulse.Infrastructure;
 using GeoPulse.Messaging;
@@ -32,7 +33,13 @@ builder.Services.AddSingleton<TopicProvisioner>();
 // Резолв npdWellBoreCode → well_id: справочник читается из PostgreSQL с кэшем.
 builder.Services.AddGeoPulseWellIdResolver(postgresConnectionString);
 
+// AI-абстракции (IEmbeddingGenerator) + Qdrant для индексации описаний SODIR.
+builder.Services.AddGeoPulseAI(builder.Configuration);
+
 builder.Services.AddHostedService<CHIngestService>();
+
+// Второй читатель — отдельный топик SODIR: ClickHouse (помесячная добыча) + Qdrant (описания).
+builder.Services.AddHostedService<SodirCHIngestWorker>();
 
 using var host = builder.Build();
 await host.RunAsync();
