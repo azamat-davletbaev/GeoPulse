@@ -1,4 +1,5 @@
 using GeoPulse.Ingestion.Service;
+using GeoPulse.Ingestion.Service.Sodir;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -10,12 +11,26 @@ var builder = Host.CreateApplicationBuilder(args);
 builder.Configuration.SetBasePath(AppContext.BaseDirectory);
 builder.Configuration.AddJsonFile("appsettings.json", optional: false, reloadOnChange: false);
 // Env-переменные добавляем после JSON, чтобы при запуске в контейнере значения из окружения
-// (Kafka__BootstrapServers, Kafka__Topic) переопределяли appsettings.json.
+// (Kafka__BootstrapServers, Kafka__SodirTopic, INGESTION_SOURCE) переопределяли appsettings.json.
 builder.Configuration.AddEnvironmentVariables();
 
 builder.Services.AddScoped<IngestionService>();
+builder.Services.AddScoped<SodirIngestionService>();
+
+// Источник импорта: --source volve|sodir|all (по умолчанию volve) или INGESTION_SOURCE.
+var source = IngestionSourceSelector.Resolve(args, builder.Configuration);
 
 using var host = builder.Build();
 using var scope = host.Services.CreateScope();
-var ingestionService = scope.ServiceProvider.GetRequiredService<IngestionService>();
-await ingestionService.RunAsync();
+
+// Volve — Excel + WITSML-траектории → production-daily; SODIR — CSV → sodir-ingest.
+// Для all контуры идут последовательно: сначала Volve (ключевой датасет), затем SODIR.
+if (source is IngestionSource.Volve or IngestionSource.All)
+{
+    await scope.ServiceProvider.GetRequiredService<IngestionService>().RunAsync();
+}
+
+if (source is IngestionSource.Sodir or IngestionSource.All)
+{
+    await scope.ServiceProvider.GetRequiredService<SodirIngestionService>().RunAsync();
+}

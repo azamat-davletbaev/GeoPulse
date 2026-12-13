@@ -35,6 +35,20 @@ namespace GeoPulse.AI
         public int Dimensions { get; set; } = 768;
     }
 
+    /// <summary>
+    /// Настройки поиска по документам (секция AI:Search). Порог <c>ScoreThreshold</c>
+    /// отсекает низкорелевантные чанки: они не попадают в контекст LLM, что снижает
+    /// риск галлюцинаций RAG-ответов.
+    /// </summary>
+    public sealed class AiSearchOptions
+    {
+        /// <summary>
+        /// Минимальная близость чанка (cosine similarity, 0..1); всё, что ниже, отбрасывается.
+        /// Значение по умолчанию 0.55.
+        /// </summary>
+        public float ScoreThreshold { get; set; } = 0.55f;
+    }
+
     /// <summary>Настройки подключения к Qdrant (секция Qdrant).</summary>
     public sealed class QdrantOptions
     {

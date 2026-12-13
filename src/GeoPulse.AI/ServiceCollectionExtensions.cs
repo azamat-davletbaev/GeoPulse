@@ -19,10 +19,12 @@ namespace GeoPulse.AI
         {
             var chat = configuration.GetSection("AI:Chat").Get<AiChatOptions>() ?? new AiChatOptions();
             var embedding = configuration.GetSection("AI:Embedding").Get<AiEmbeddingOptions>() ?? new AiEmbeddingOptions();
+            var search = configuration.GetSection("AI:Search").Get<AiSearchOptions>() ?? new AiSearchOptions();
             var qdrant = configuration.GetSection("Qdrant").Get<QdrantOptions>() ?? new QdrantOptions();
 
             services.AddSingleton(chat);
             services.AddSingleton(embedding);
+            services.AddSingleton(search);
             services.AddSingleton(qdrant);
 
             services.AddSingleton(_ => new QdrantClient(qdrant.Host, qdrant.Port, qdrant.UseHttps));

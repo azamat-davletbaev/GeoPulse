@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Text;
 
-namespace GeoPulse.Sodir.Ingestion
+namespace GeoPulse.Ingestion.Service.Sodir
 {
     /// <summary>
     /// Минимальный потоковый CSV-парсер (RFC 4180): поддерживает кавычки, экранированные

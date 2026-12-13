@@ -30,4 +30,11 @@ COPY --from=publish /app/publish .
 COPY ["data/Volve_Production_data", "/app/data/Volve_Production_data"]
 COPY ["data/Volve_Well_technical_data/WellWellbore", "/app/data/Volve_Well_technical_data/WellWellbore"]
 
+# CSV SODIR (справочный контур, --source sodir): пути также относительные (/app/data/sodir).
+COPY ["data/sodir", "/app/data/sodir"]
+
+# Источник импорта выбирается аргументом при запуске:
+#   docker run --rm geopulse-ingestion                    # volve (по умолчанию)
+#   docker run --rm geopulse-ingestion --source sodir     # SODIR
+#   docker run --rm geopulse-ingestion --source all       # оба контура
 ENTRYPOINT ["dotnet", "GeoPulse.Ingestion.Service.dll"]

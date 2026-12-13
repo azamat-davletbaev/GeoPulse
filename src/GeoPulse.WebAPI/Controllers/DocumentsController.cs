@@ -54,7 +54,13 @@ namespace GeoPulse.WebAPI.Controllers
                 return ValidationProblem(ModelState);
             }
 
-            var results = await _search.SearchAsync(q, top <= 0 ? 5 : Math.Min(top, 20), field, cancellationToken);
+            // scoreThreshold: null — порог берётся из AI:Search:ScoreThreshold (0.55 по умолчанию).
+            var results = await _search.SearchAsync(
+                q,
+                top <= 0 ? 5 : Math.Min(top, 20),
+                field,
+                scoreThreshold: null,
+                cancellationToken: cancellationToken);
             return Ok(results);
         }
 
@@ -75,7 +81,12 @@ namespace GeoPulse.WebAPI.Controllers
                 return ValidationProblem(ModelState);
             }
 
-            var sources = await _search.SearchAsync(request.Question, 5, request.Field, cancellationToken);
+            var sources = await _search.SearchAsync(
+                request.Question,
+                5,
+                request.Field,
+                scoreThreshold: null,
+                cancellationToken: cancellationToken);
             var context = string.Join(
                 "\n\n",
                 sources.Select(source => $"[{source.FieldName}/{source.Heading}] {source.Content}"));

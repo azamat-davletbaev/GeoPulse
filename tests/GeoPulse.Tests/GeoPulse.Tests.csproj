@@ -36,7 +36,6 @@
     <ProjectReference Include="..\..\src\GeoPulse.Messaging\GeoPulse.Messaging.csproj" />
     <ProjectReference Include="..\..\src\GeoPulse.ClickHouse\GeoPulse.ClickHouse.csproj" />
     <ProjectReference Include="..\..\src\GeoPulse.AI\GeoPulse.AI.csproj" />
-    <ProjectReference Include="..\..\src\GeoPulse.Sodir.Ingestion\GeoPulse.Sodir.Ingestion.csproj" />
     <ProjectReference Include="..\..\src\GeoPulse.WebAPI\GeoPulse.WebAPI.csproj" />
   </ItemGroup>
 

@@ -8,7 +8,7 @@
 | --- | --- |
 | `docker-compose.yml`, `docker-compose.prod.yml` | состав сервисов, образы, порты, тома, healthcheck'и, лимиты памяти |
 | `deploy.sh`, `scripts/bootstrap-server.sh` | порядок запуска, миграции, создание топиков, health-check |
-| `src/GeoPulse.Ingestion.Service/IngestionService.cs`, `TrajectoryParser.cs`, `appsettings.json` | источник данных, что и в каком порядке публикуется |
+| `src/GeoPulse.Ingestion.Service/IngestionService.cs`, `TrajectoryParser.cs`, `Sodir/*.cs`, `appsettings.json` | источник данных, что и в каком порядке публикуется |
 | `src/GeoPulse.Consumer/ProductionConsumerService.cs`, `Program.cs` | чтение Kafka, SQL-запись в PostgreSQL, DLQ |
 | `src/GeoPulse.CHIngest/CHIngestService.cs` | DDL ClickHouse, чтение Kafka, резолв `npdWellBoreCode → well_id` |
 | `src/GeoPulse.Messaging/*` (`EventClassifier`, `DlqPublisher`) | единый разбор сообщений и формат DLQ для обоих читателей |
@@ -44,7 +44,7 @@ flowchart LR
 
 | Сервис | Читает | Пишет | Зачем существует |
 | --- | --- | --- | --- |
-| `GeoPulse.Ingestion.Service` | Excel `data/Volve_Production_data/Volve production data.xlsx` (лист `Daily Production Data`), текстовые файлы `data/Volve_Well_technical_data/WellWellbore/**/*_ACTUAL` | Kafka-топик `production-daily` | Единственное место, где разбирается «сырой» датасет Volve. В БД не пишет вообще: его задача — превратить файлы в события. Запускается одноразово (`profiles: ["init"]` в `docker-compose.prod.yml`, `docker compose run --rm ingestion`). |
+| `GeoPulse.Ingestion.Service` | Volve: Excel `data/Volve_Production_data/Volve production data.xlsx` (лист `Daily Production Data`), текстовые файлы `data/Volve_Well_technical_data/WellWellbore/**/*_ACTUAL`; SODIR: CSV `data/sodir/*.csv` | Kafka: Volve → `production-daily`, SODIR → `sodir-ingest` | Единственное место, где разбираются «сырые» датасеты Volve и SODIR. В БД не пишет вообще: его задача — превратить файлы в события. Контур выбирается флагом `--source` (`volve`, `sodir` или `all`; по умолчанию `volve`), поэтому CI и существующие команды работают без изменений. Запускается одноразово (`profiles: ["init"]` в обоих compose-файлах, `docker compose run --rm ingestion [--source ...]`). |
 | `GeoPulse.Consumer` | Kafka `production-daily` (группа `geopulse-consumer`), `Kafka:BatchSize` (по умолчанию 500) | PostgreSQL: `wells` (upsert по `npd_well_bore_code`), `daily_production` (`ON CONFLICT (well_id, date) DO NOTHING`), `well_trajectories` (`ON CONFLICT (well_id, md) DO NOTHING`), `well_trajectory_meta` (upsert по `well_id`); Kafka `production-daily-dlq` | «Точечное» хранилище: на старте сам применяет EF Core миграции (`db.Database.MigrateAsync`), затем идемпотентно переносит события в PostgreSQL. |
 | `GeoPulse.CHIngest` | Kafka `production-daily` (группа `geopulse-chingest`), PostgreSQL `wells` через общий `WellIdCache` (первый запрос читает справочник целиком, промах уточняется точечным `SELECT id`) | ClickHouse: `gp.wells`, `gp.production_daily` (движок `ReplacingMergeTree`); Kafka `production-daily-dlq` | Второй независимый читатель того же топика: складывает сырые суточные события в колоночную БД для аналитики. События `well.trajectory` распознаёт, но в ClickHouse не пишет (геометрия — не таймсерия). Схему создаёт через `ClickHouseSchema.EnsureAsync`. |
 | `GeoPulse.WebAPI` | PostgreSQL: `wells`, `well_locations`, `well_trajectory_meta`, `daily_production`, `well_trajectories`; ClickHouse `gp.production_daily FINAL` (помесячные суммы считаются на лету, `GROUP BY well_id, year, month`) | Ничего (read-only); отдаёт статику `web/` (`UseStaticFiles`) и `/swagger` | Единая точка входа для клиента: REST API + раздача фронтенда. |
@@ -231,9 +231,9 @@ producer.Produce(topic, new Message<string, string> { Key = key, Value = value }
 
 ## 5. Топология запуска
 
-**Локально (`docker-compose.yml`)** — 7 сервисов: `postgres` (5432), `clickhouse` (8123, 9000), `kafka` (9092, healthcheck), `kafka-ui` (8080), `consumer`, `chingest` и `webapi` (5146). Все три .NET-сервиса собираются из локальных исходников (`build:`), учётные данные зашиты в сам файл (`geopulse`/`geopulse`, БД `geopulse_core` и `gp`), `.env` не нужен; сервисы стартуют по `depends_on: service_healthy` (postgres/clickhouse/kafka). `ingestion` и `caddy` в локальный compose **не входят** — данные импортируются с хоста (`dotnet run --project src/GeoPulse.Ingestion.Service`), TLS локально не нужен.
+**Локально (`docker-compose.yml`)** — 7 сервисов: `postgres` (5432), `clickhouse` (8123, 9000), `kafka` (9092, healthcheck), `kafka-ui` (8080), `consumer`, `chingest` и `webapi` (5146). Все три .NET-сервиса собираются из локальных исходников (`build:`), учётные данные зашиты в сам файл (`geopulse`/`geopulse`, БД `geopulse_core` и `gp`), `.env` не нужен; сервисы стартуют по `depends_on: service_healthy` (postgres/clickhouse/kafka). `ingestion` — единственный контейнер импорта (профиль `init`, в `up -d` не входит): `docker compose --profile init run --rm ingestion [--source volve|sodir|all]`, по умолчанию Volve; альтернативно импорт запускается с хоста (`dotnet run --project src/GeoPulse.Ingestion.Service -- --source all`). `caddy` в локальный compose **не входит** — TLS локально не нужен.
 
-**Прод (`docker-compose.prod.yml`)** — 7 постоянных сервисов: `postgres`, `kafka`, `clickhouse`, `consumer`, `chingest`, `webapi`, `caddy`; плюс одноразовый `ingestion` в профиле `init`. Наружу опубликованы только 80/443 у Caddy; `postgres`, `kafka`, `clickhouse` и `webapi` портов не публикуют. Образы приложения — `ghcr.io/${OWNER}/geopulse-*:${DOCKER_TAG}`.
+**Прод (`docker-compose.prod.yml`)** — 7 постоянных сервисов: `postgres`, `kafka`, `clickhouse`, `consumer`, `chingest`, `webapi`, `caddy`; плюс одноразовый `ingestion` в профиле `init` (образ `geopulse-ingestion`, контур выбирается аргументом `--source`). Наружу опубликованы только 80/443 у Caddy; `postgres`, `kafka`, `clickhouse` и `webapi` портов не публикуют. Образы приложения — `ghcr.io/${OWNER}/geopulse-*:${DOCKER_TAG}`.
 
 Внутренние адреса, к которым обращаются сервисы: `postgres:5432`, `kafka:29092`, `clickhouse:8123`, `webapi:5146`.
 
@@ -250,7 +250,7 @@ producer.Produce(topic, new Message<string, string> { Key = key, Value = value }
 Параллельно контуру Volve добавлен отдельный поток открытых данных SODIR (`data/sodir/`). Он **не пересекается** с `production-daily` и прогнозами:
 
 ```
-data/sodir/*.csv ─▶ GeoPulse.Sodir.Ingestion (one-shot, profiles: init)
+data/sodir/*.csv ─▶ GeoPulse.Ingestion.Service --source sodir (one-shot, profiles: init)
                         │ ED50→WGS84, публикация
                         ▼
                   Kafka "sodir-ingest" (+ "sodir-ingest-dlq")
@@ -262,7 +262,7 @@ data/sodir/*.csv ─▶ GeoPulse.Sodir.Ingestion (one-shot, profiles: init)
 
 | Элемент | Роль |
 | --- | --- |
-| `GeoPulse.Sodir.Ingestion` | парсит `wellbore_development_all.csv`, `wellbore_exploration_all.csv`, `field_production_monthly.csv`, `field_description.csv`; координаты ED50 → WGS84; публикует `sodir.wellbore`, `sodir.field.production.monthly`, `sodir.field.description` в `sodir-ingest` |
+| `GeoPulse.Ingestion.Service` (`Sodir/`) | парсит `wellbore_development_all.csv`, `wellbore_exploration_all.csv`, `field_production_monthly.csv`, `field_description.csv`; координаты ED50 → WGS84; публикует `sodir.wellbore`, `sodir.field.production.monthly`, `sodir.field.description` в `sodir-ingest`. Запуск: `--source sodir` (или `--source all` вместе с Volve) |
 | `SodirConsumerWorker` | второй hosted service в `GeoPulse.Consumer`; upsert `sodir_wellbores` (`ON CONFLICT (npd_well_bore_code) DO UPDATE`) |
 | `SodirCHIngestWorker` | второй hosted service в `GeoPulse.CHIngest`; пишет `gp.field_production_monthly` (`ReplacingMergeTree`), описания чанкует и индексирует в Qdrant |
 | `GeoPulse.AI` | общие AI-абстракции: `IChatClient`, `IEmbeddingGenerator<string, Embedding<float>>` (Microsoft.Extensions.AI, OpenAI-совместимые endpoint'ы), `Qdrant.Client` |

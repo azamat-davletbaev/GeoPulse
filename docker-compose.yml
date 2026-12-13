@@ -13,9 +13,13 @@
 #     (ClickHouse), 9092 (Kafka — чтобы ingestion запускался с хоста),
 #     8080 (Kafka UI), 5146 (WebAPI).
 #
-# Ingestion в compose не входит (датасет Volve лежит в data/) и запускается с хоста:
-#     dotnet run --project src/GeoPulse.Ingestion.Service
-# Топик production-daily создаёт сам consumer/chingest при старте (ADR-015),
+# Ingestion (Volve + SODIR) — разовый импорт, профиль "init" (в `up -d` не входит):
+#     docker compose --profile init run --rm ingestion                  # Volve (по умолчанию)
+#     docker compose --profile init run --rm ingestion --source sodir   # SODIR
+#     docker compose --profile init run --rm ingestion --source all     # оба контура
+# Тот же сервис можно запустить с хоста (датасеты лежат в data/):
+#     dotnet run --project src/GeoPulse.Ingestion.Service -- --source all
+# Топики production-daily и sodir-ingest создаёт сам consumer/chingest при старте (ADR-015),
 # поэтому порядок «ingestion → консьюмеры» не важен.
 
 services:
@@ -258,18 +262,20 @@ services:
       retries: 5
       start_period: 20s
 
-  # Одноразовый импорт SODIR (CSV → Kafka). Профиль "init": не входит в `up -d`.
-  #   docker compose --profile init run --rm sodir-ingestion
-  # Локально обычно запускают с хоста: dotnet run --project src/GeoPulse.Sodir.Ingestion
-  sodir-ingestion:
+  # Одноразовый импорт данных (Volve по умолчанию). Профиль "init": не входит в `up -d`.
+  #   docker compose --profile init run --rm ingestion                  # Volve
+  #   docker compose --profile init run --rm ingestion --source sodir   # SODIR
+  #   docker compose --profile init run --rm ingestion --source all     # оба контура
+  # Один образ на оба контура: Volve публикует в production-daily, SODIR — в sodir-ingest.
+  ingestion:
     build:
       context: .
-      dockerfile: src/GeoPulse.Sodir.Ingestion/Dockerfile
-    container_name: geopulse-sodir-ingestion
+      dockerfile: src/GeoPulse.Ingestion.Service/Dockerfile
+    container_name: geopulse-ingestion
     profiles: ["init"]
     environment:
       Kafka__BootstrapServers: kafka:29092
-      Kafka__Topic: sodir-ingest
+      Kafka__SodirTopic: sodir-ingest
     depends_on:
       kafka:
         condition: service_healthy

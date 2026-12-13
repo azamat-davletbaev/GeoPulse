@@ -24,6 +24,7 @@ namespace GeoPulse.AI
         private readonly QdrantClient _client;
         private readonly IEmbeddingGenerator<string, Embedding<float>> _embedder;
         private readonly QdrantOptions _options;
+        private readonly AiSearchOptions _searchOptions;
         private readonly QdrantCollectionInitializer _initializer;
 
         /// <summary>Конструктор.</summary>
@@ -31,11 +32,13 @@ namespace GeoPulse.AI
             QdrantClient client,
             IEmbeddingGenerator<string, Embedding<float>> embedder,
             QdrantOptions options,
+            AiSearchOptions searchOptions,
             QdrantCollectionInitializer initializer)
         {
             _client = client;
             _embedder = embedder;
             _options = options;
+            _searchOptions = searchOptions;
             _initializer = initializer;
         }
 
@@ -43,17 +46,24 @@ namespace GeoPulse.AI
         /// <param name="query">Поисковый запрос.</param>
         /// <param name="topK">Число результатов.</param>
         /// <param name="fieldName">Точное имя месторождения (payload field_name) для фильтра.</param>
+        /// <param name="scoreThreshold">
+        /// Порог близости: чанки с меньшим score отбрасываются, чтобы в контекст LLM не попадали
+        /// нерелевантные фрагменты. Значение по умолчанию 0.55; <c>null</c> — взять из конфигурации
+        /// (<c>AI:Search:ScoreThreshold</c>).
+        /// </param>
         /// <param name="cancellationToken">Токен отмены.</param>
         public async Task<IReadOnlyList<DocumentSearchResult>> SearchAsync(
             string query,
             int topK = 5,
             string? fieldName = null,
+            float? scoreThreshold = 0.55f,
             CancellationToken cancellationToken = default)
         {
             await _initializer.EnsureAsync(cancellationToken);
 
             var embedding = await _embedder.GenerateAsync(new[] { query }, cancellationToken: cancellationToken);
             var vector = embedding[0].Vector.ToArray();
+            var threshold = scoreThreshold ?? _searchOptions.ScoreThreshold;
 
             Filter? filter = null;
             if (!string.IsNullOrWhiteSpace(fieldName))
@@ -69,11 +79,12 @@ namespace GeoPulse.AI
                 });
             }
 
-            var scored = await _client.SearchAsync(
+            var scored = await _client.QueryAsync(
                 _options.Collection,
-                vector,
+                query: vector,
                 filter: filter,
                 limit: (ulong)Math.Max(1, topK),
+                scoreThreshold: threshold,
                 cancellationToken: cancellationToken);
 
             return scored

@@ -29,7 +29,7 @@ namespace GeoPulse.WebAPI.Analytics
         private readonly SemaphoreSlim _semaphore = new(2, 2);
 
         /// <summary>
-        /// In-flight запросы по ключу кэша. <see cref="ConcurrentDictionary{TKey,TValue}.GetOrAdd"/>
+        /// In-flight запросы по ключу кэша. <see cref="ConcurrentDictionary{TKey,TValue}.GetOrAdd(TKey, Func{TKey, TValue})"/>
         /// атомарен: по одному ключу создаётся ровно один <see cref="Lazy{T}"/>, а все остальные
         /// ждут его <see cref="Lazy{T}.Value"/> — тот же Task, что выполняет SQL.
         /// </summary>

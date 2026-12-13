@@ -5,7 +5,7 @@ using GeoPulse.Core.Events;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 
-namespace GeoPulse.Sodir.Ingestion
+namespace GeoPulse.Ingestion.Service.Sodir
 {
     /// <summary>
     /// Одноразовый импортёр CSV SODIR: читает четыре файла из data/sodir/, пересчитывает
@@ -29,7 +29,7 @@ namespace GeoPulse.Sodir.Ingestion
         {
             var bootstrapServers = _configuration["Kafka:BootstrapServers"]
                 ?? throw new InvalidOperationException("Не задан Kafka:BootstrapServers в appsettings.json.");
-            var topic = _configuration["Kafka:Topic"] ?? "sodir-ingest";
+            var topic = _configuration["Kafka:SodirTopic"] ?? "sodir-ingest";
 
             var wellboreDevelopment = ResolvePath("Sodir:WellboreDevelopment");
             var wellboreExploration = ResolvePath("Sodir:WellboreExploration");

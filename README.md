@@ -50,8 +50,9 @@ PostgreSQL public.* ──▶ WebAPI ──▶ web/ (Leaflet + ECharts) ──�
 git clone https://github.com/azamat-davletbaev/GeoPulse.git
 cd GeoPulse
 docker compose up -d --build
-dotnet run --project src/GeoPulse.Ingestion.Service   # первичный импорт Volve
-dotnet run --project src/GeoPulse.Sodir.Ingestion     # опционально: импорт SODIR (CSV → sodir-ingest)
+dotnet run --project src/GeoPulse.Ingestion.Service                    # импорт Volve (по умолчанию)
+dotnet run --project src/GeoPulse.Ingestion.Service -- --source sodir  # опционально: импорт SODIR (CSV → sodir-ingest)
+dotnet run --project src/GeoPulse.Ingestion.Service -- --source all    # оба контура: Volve, затем SODIR
 ```
 
 Локальные LLM/эмбеддинги для RAG (Ollama, ROCm) запускаются отдельным профилем:

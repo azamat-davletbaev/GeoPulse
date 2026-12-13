@@ -6,7 +6,6 @@
     <Project Path="src/GeoPulse.AI/GeoPulse.AI.csproj" />
     <Project Path="src/GeoPulse.ClickHouse/GeoPulse.ClickHouse.csproj" />
     <Project Path="src/GeoPulse.Ingestion.Service/GeoPulse.Ingestion.Service.csproj" />
-    <Project Path="src/GeoPulse.Sodir.Ingestion/GeoPulse.Sodir.Ingestion.csproj" />
     <Project Path="src/GeoPulse.Consumer/GeoPulse.Consumer.csproj" />
     <Project Path="src/GeoPulse.CHIngest/GeoPulse.CHIngest.csproj" />
     <Project Path="src/GeoPulse.WebAPI/GeoPulse.WebAPI.csproj" />

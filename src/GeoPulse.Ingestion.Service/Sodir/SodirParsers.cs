@@ -1,7 +1,7 @@
 using GeoPulse.Core.Events;
 using GeoPulse.Core.Geometry;
 
-namespace GeoPulse.Sodir.Ingestion
+namespace GeoPulse.Ingestion.Service.Sodir
 {
     /// <summary>Разбор CSV SODIR в события (маппинг колонок — из фактических заголовков файлов).</summary>
     public static class SodirParsers
