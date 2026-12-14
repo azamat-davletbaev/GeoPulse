@@ -8,3 +8,6 @@ data/
 node_modules/
 dist/
 .git/
+web/vendor/
+src/**/Migrations/*Snapshot.cs
+*.onnx

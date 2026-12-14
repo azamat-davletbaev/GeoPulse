@@ -144,6 +144,38 @@ PK (`well_id`, `md`) — на неё опирается `ON CONFLICT (well_id, m
 
 Апсертится (`ON CONFLICT (well_id) DO UPDATE`), поэтому переимпорт обновляет глубины забоя.
 
+### 2.6 `sodir_wellbores` (миграция `20261213115730_AddSodirWellbores`)
+
+| Колонка | Тип | Ограничения |
+| --- | --- | --- |
+| `id` | `integer` | PK, identity (`IdentityByDefaultColumn`) |
+| `npd_well_bore_code` | `integer` | NOT NULL, уникальный индекс `IX_sodir_wellbores_npd_well_bore_code` |
+| `wellbore_name` | `character varying(200)` | NOT NULL |
+| `well_name` | `character varying(200)` | NOT NULL |
+| `operator` | `character varying(200)` | NOT NULL |
+| `production_licence` | `character varying(50)` | NULL |
+| `status` | `character varying(50)` | NULL |
+| `purpose` | `character varying(50)` | NULL |
+| `content` | `character varying(50)` | NULL |
+| `well_type` | `character varying(50)` | NULL |
+| `category` | `character varying(20)` | NOT NULL (`development` / `exploration`) |
+| `field` | `character varying(100)` | NULL |
+| `discovery` | `character varying(200)` | NULL |
+| `entry_date` | `date` | NULL |
+| `completion_date` | `date` | NULL |
+| `kelly_bush_elevation` | `double precision` | NULL (высота стола ротора, м) |
+| `water_depth` | `double precision` | NULL (глубина воды, м) |
+| `kick_off_point` | `double precision` | NULL (точка отхода, м) |
+| `final_vertical_depth` | `double precision` | NULL (TVD, м) |
+| `total_depth` | `double precision` | NULL (MD, м) |
+| `geodetic_datum` | `character varying(50)` | NULL (исходный датум ED50) |
+| `latitude` | `double precision` | NULL (WGS84, градусы) |
+| `longitude` | `double precision` | NULL (WGS84, градусы) |
+| `main_area` | `character varying(100)` | NULL |
+| `drilling_facility` | `character varying(200)` | NULL |
+
+Таблица объединяет `wellbore_development_all.csv` и `wellbore_exploration_all.csv`; координаты хранятся уже в WGS84 (пересчёт ED50 → WGS84 выполнен на этапе импорта через `CoordinateTransform.Ed50DegreesToWgs84`). Натуральный ключ — `npd_well_bore_code`, на него опирается `ON CONFLICT (npd_well_bore_code) DO UPDATE` в `SodirConsumerWorker`. С таблицей `wells` (контур Volve) связей нет — контуры разделены на уровне таблиц и топиков.
+
 ## 3. Схема ClickHouse
 
 База — `gp`. Обе таблицы создаются самим сервисом: `ClickHouseSchema` (`src/GeoPulse.ClickHouse/ClickHouseSchema.cs`) содержит DDL базы и таблиц, а `ClickHouseSchema.EnsureAsync` выполняет `CREATE DATABASE IF NOT EXISTS gp` и `CREATE TABLE IF NOT EXISTS` при старте `CHIngest`, поэтому отдельного DDL-файла в репозитории нет.
@@ -177,6 +209,27 @@ ENGINE = ReplacingMergeTree ORDER BY npd_well_bore_code
 | `well_id` | `UInt32` |
 
 Заполняется из событий `well.registered` (резолв `well_id` берётся из PostgreSQL). В запросах API эта таблица не участвует — справочник скважин всегда читается из PostgreSQL.
+
+### 3.3 `gp.field_production_monthly`
+
+```
+ENGINE = ReplacingMergeTree ORDER BY (npd_information_carrier, year, month)
+```
+
+| Колонка | Тип |
+| --- | --- |
+| `npd_information_carrier` | `UInt32` |
+| `carrier_name` | `String` |
+| `year` | `UInt16` |
+| `month` | `UInt8` |
+| `oil_net_mill_sm3` | `Float64` (нефть, млн Sm³) |
+| `gas_net_bill_sm3` | `Float64` (газ, млрд Sm³) |
+| `ngl_net_mill_sm3` | `Float64` (NGL, млн Sm³) |
+| `condensate_net_mill_sm3` | `Float64` (конденсат, млн Sm³) |
+| `oe_net_mill_sm3` | `Float64` (нефтяной эквивалент, млн Sm³) |
+| `produced_water_mill_sm3` | `Float64` (вода, млн Sm³) |
+
+Заполняется `SodirCHIngestWorker` из событий `sodir.field.production.monthly` (CSV `field_production_monthly.csv`). Дедупликация `ReplacingMergeTree` — по ключу сортировки (`npd_information_carrier`, `year`, `month`). `null` из события записывается как `0` (`Float(null) → "0"`), поэтому «нет данных» и «ноль» в ClickHouse неразличимы. В API таблица не участвует: SODIR-добыча адресуется по information carrier (месторождение/открытие), а не по стволам.
 
 ## 4. Топики Kafka
 
@@ -272,14 +325,14 @@ ENGINE = ReplacingMergeTree ORDER BY npd_well_bore_code
 | Широта/долгота | градусы WGS84 | `WellLocationEntity`, `TrajectoryPointDto` |
 | Обводнённость, доля в добыче | % | `ReportMetrics.WaterCutPct`, `SharePct` |
 
-## 7. Открытые вопросы
+## 7. Уточнения по данным
 
-1. **Количество строк и колонок Excel.** Оценка «15 634 строки данных, 24 колонки» подтверждена прогоном ingestion (в логе «Прочитано строк: 15634»). Парсер обращается к 19 колонкам (остальные — коды месторождения/объекта, `AVG_CHOKE_UOM`, `FLOW_KIND` и подобные — не используются). Точный перечень 24 колонок файла — [УТОЧНИТЬ].
-2. **Сопоставление траекторий по имени каталога.** Работает, если имя каталога ствола совпадает с `NPD_WELL_BORE_NAME` после замены `/` → `_`. Для стволов, где имена расходятся, траектория не загрузится (в лог попадёт предупреждение). Полный список таких случаев — [УТОЧНИТЬ].
-3. **Тип скважины как мода.** При смешанных `WELL_TYPE` в строках одной скважины берётся самое частое значение; при равенстве порядок не определён (`OrderByDescending` без `ThenBy`). Корректно ли это для всех 7 стволов — [УТОЧНИТЬ].
-4. **Координаты устьев** — статический список на 7 скважин. При добавлении скважин сид-скрипт нужно дополнять вручную; автоматического извлечения `Surface Latitude/Longitude` в коде нет — [УТОЧНИТЬ], нужно ли.
-5. **Совпадение устья и первой точки траектории.** Устье берётся из `well_locations` (сид), а не из первого замера траектории. Совпадают ли они для всех стволов — [УТОЧНИТЬ].
-6. **`days_count` в агрегате** — это `count()` строк `production_daily`, а не число суток с `on_stream_hrs > 0`. Если в датасете есть строки с нулевыми объёмами, «дней с данными» будет больше, чем «дней работы» — [УТОЧНИТЬ], ожидаемое ли это поведение.
+1. **Строки и колонки Excel.** Прогоном ingestion подтверждено 15 634 строки данных (в логе «Прочитано строк: 15634», пустых ключей — 0). Парсер адресует колонки по именам и читает ровно 19 колонок листа `Daily Production Data` (полный перечень — в разделе 5.2); прочие колонки файла (`AVG_CHOKE_UOM`, `FLOW_KIND`, коды месторождения/объекта и т.п.) не используются.
+2. **Сопоставление траекторий.** Файл `*_ACTUAL` ищется в `WellWellbore/**`, причём имя **родительского каталога** ствола должно совпасть с `NPD_WELL_BORE_NAME` после замены `/` → `_` (`NormalizeWellName`). Если имя расходится — траектория не загружается, в лог пишется предупреждение, событие `well.trajectory` не публикуется.
+3. **Тип скважины (мода `WELL_TYPE`).** Берётся самое частое значение по строкам скважины: `counts.OrderByDescending(pair => pair.Value).First().Key`. При равенстве частот результат не детерминирован — `ThenBy` нет, победитель зависит от порядка перечисления словаря.
+4. **Координаты устьев.** Для Volve — статический сид `sql/seed_well_locations.sql` на 7 стволов (коды 5693, 7405, 5351, 5599, 5769, 7078, 7289); автоматического извлечения `Surface Latitude/Longitude` в коде нет. Для SODIR координаты извлекаются из CSV (`wlbNsDecDeg`/`wlbEwDecDeg`) и пересчитываются ED50 → WGS84 в `sodir_wellbores` — сид не нужен.
+5. **Устье и первая точка траектории.** Устье берётся из `well_locations` (сид), первая точка траектории — из WITSML-выгрузки в `well_trajectories`. Это два независимых источника, совпадение в коде не проверяется.
+6. **`days_count` в агрегате.** Это `count()` строк `gp.production_daily` (FINAL), а не число суток с `on_stream_hrs > 0`. Строки с нулевыми объёмами увеличивают «дней с данными», но не «дней работы». Поведение осознанное: показатель отражает число суточных записей, попавших в агрегат.
 
 ## 8. Данные SODIR
 
@@ -298,7 +351,7 @@ ENGINE = ReplacingMergeTree ORDER BY npd_well_bore_code
 | Поле / оператор | `wlbField` / `wlbDrillingOperator` | — | — |
 | Глубины | `wlbFinalVerticalDepth` (TVD), `wlbTotalDepth` (MD) | — | — |
 | Координаты (ED50 → WGS84) | `wlbNsDecDeg`, `wlbEwDecDeg` | — | — |
-| Объёмы | — | `prfPrdOilNetMillSm3`, `prfPrdGasNetBillSm3`, `prfPrdProducedWaterInFieldMillSm3`, `prfPrdCondensateNetMillSm3` | — |
+| Объёмы | — | `prfPrdOilNetMillSm3`, `prfPrdGasNetBillSm3`, `prfPrdNGLNetMillSm3`, `prfPrdCondensateNetMillSm3`, `prfPrdOeNetMillSm3`, `prfPrdProducedWaterInFieldMillSm3` | — |
 | Текст | — | — | `fldDescriptionHeading`, `fldDescriptionText` |
 
-Последняя сверка с кодом: 2026-12-13
+Последняя сверка с кодом: 2026-12-14

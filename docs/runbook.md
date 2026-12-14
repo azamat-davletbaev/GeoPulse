@@ -30,14 +30,14 @@ COMPOSE="docker compose -f docker-compose.prod.yml"
 ```bash
 $COMPOSE ps
 # статус здоровья каждого контейнера одной строкой
-for c in geopulse-postgres geopulse-kafka geopulse-clickhouse geopulse-consumer \
-         geopulse-chingest geopulse-webapi geopulse-caddy; do
+for c in geopulse-postgres geopulse-kafka geopulse-clickhouse geopulse-qdrant \
+         geopulse-consumer geopulse-chingest geopulse-webapi geopulse-caddy; do
   printf '%-24s %s\n' "$c" \
     "$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' $c 2>/dev/null || echo missing)"
 done
 ```
 
-Ожидаемые имена: `geopulse-postgres`, `geopulse-kafka`, `geopulse-clickhouse`, `geopulse-consumer`, `geopulse-chingest`, `geopulse-webapi`, `geopulse-caddy`. Контейнер `geopulse-ingestion` одноразовый — в постоянном составе его быть не должно.
+Ожидаемые имена: `geopulse-postgres`, `geopulse-kafka`, `geopulse-clickhouse`, `geopulse-qdrant`, `geopulse-consumer`, `geopulse-chingest`, `geopulse-webapi`, `geopulse-caddy`. Контейнер `geopulse-ingestion` одноразовый — в постоянном составе его быть не должно.
 
 **Логи конкретного сервиса**
 
@@ -66,7 +66,7 @@ curl -fsS https://<DOMAIN>/health
 curl -fsS "http://<FALLBACK_IP>/health"
 ```
 
-Ответ: `{"status":"ok","database":"up","checkedAtUtc":"..."}` — код 200. Если БД недоступна — код 503 и `"database":"down"`, `"status":"degraded"`. Проверяется **только PostgreSQL** (ClickHouse/Kafka в `/health` не участвуют). План расширения пробы на ClickHouse — `docs/features.md`, открытый вопрос 3.
+Ответ: `{"status":"ok","database":"up","checkedAtUtc":"..."}` — код 200. Если БД недоступна — код 503 и `"database":"down"`, `"status":"degraded"`. Проверяется **только PostgreSQL** (ClickHouse/Kafka/Qdrant в `/health` не участвуют); при падении ClickHouse `/health` вернёт 200, а `/api/Analytics/*` и `/api/Reports/*` — 500.
 
 **Kafka**
 
@@ -76,6 +76,9 @@ $COMPOSE exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localho
 # посмотреть, что попало в DLQ (первые 5 сообщений)
 $COMPOSE exec -T kafka /opt/kafka/bin/kafka-console-consumer.sh \
   --bootstrap-server localhost:29092 --topic production-daily-dlq --from-beginning --max-messages 5
+# SODIR-DLQ — аналогично
+$COMPOSE exec -T kafka /opt/kafka/bin/kafka-console-consumer.sh \
+  --bootstrap-server localhost:29092 --topic sodir-ingest-dlq --from-beginning --max-messages 5
 # группы потребителей и лаг
 $COMPOSE exec -T kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:29092 --describe --all-groups
 ```
@@ -85,6 +88,15 @@ $COMPOSE exec -T kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-serve
 ```bash
 $COMPOSE exec -T clickhouse clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" \
   --query "select count() from gp.production_daily"   # ожидаемо 15 634 суточных строк
+```
+
+**Qdrant**
+
+```bash
+# готовность (тот же пробник, что в healthcheck контейнера)
+$COMPOSE exec -T qdrant bash -c 'echo > /dev/tcp/127.0.0.1/6333 && echo ok'
+# список коллекций через HTTP API (wget есть в образе clickhouse)
+$COMPOSE exec -T clickhouse wget -qO- http://qdrant:6333/collections 2>/dev/null
 ```
 
 **PostgreSQL**
@@ -127,9 +139,9 @@ bash ./deploy.sh
 | 4 | `docker compose pull` — тянет образы нового тега |
 | 5 | `up -d postgres kafka clickhouse`, ждёт healthy/running (postgres, clickhouse — до 120 с; Kafka — до 120 с) |
 | 6 | Миграции EF Core **до** старта сервисов: если в `src/GeoPulse.Infrastructure/Migrations` миграций больше, чем записей в `__EFMigrationsHistory`, поднимается одноразовый контейнер `geopulse-migrator` на образе `consumer` (он применяет миграции при старте), скрипт ждёт нужного количества записей и удаляет контейнер |
-| 7 | Идемпотентно создаёт топики `production-daily` и `production-daily-dlq` (`--if-not-exists`, `--partitions 3`, `--replication-factor 1`) и печатает список топиков |
+| 7 | Идемпотентно создаёт топики `production-daily`, `production-daily-dlq`, `sodir-ingest`, `sodir-ingest-dlq` (`--if-not-exists`, `--partitions 3`, `--replication-factor 1`) и печатает список топиков |
 | 8 | `docker compose up -d --remove-orphans` — поднимает/пересоздаёт сервисы на новом теге |
-| 9 | Health-check `GET /health` до 60 с (30 попыток по 2 с): сначала через `caddy wget http://webapi:5146/health`, при неудаче — временный контейнер `curlimages/curl` в сети `geopulse-webapi`. Затем проверяет, что все 7 контейнеров `healthy`/`running` |
+| 9 | Health-check `GET /health` до 60 с (30 попыток по 2 с): сначала через `caddy wget http://webapi:5146/health`, при неудаче — временный контейнер `curlimages/curl` в сети `geopulse-webapi`. Затем проверяет, что все 8 контейнеров `healthy`/`running` |
 | 10 | `docker image prune -f` (только висячие образы; старые теги остаются для отката) и печатает сводку: SHA, коммит, тег, предыдущий тег, домен, статусы контейнеров |
 
 Повторный запуск безопасен: `pull`/`up` идемпотентны, топики создаются с `--if-not-exists`, миграции пропускаются, если уже применены.
@@ -205,7 +217,7 @@ curl -fsS https://<DOMAIN>/api/Analytics/summary
 
 | Что видно | Причина | Действие |
 | --- | --- | --- |
-| `wells` и `daily_production` пусты | ingestion ни разу не запускался | `docker compose -f docker-compose.prod.yml run --rm ingestion` (профиль `init`, в постоянный состав не входит) |
+| `wells` и `daily_production` пусты | ingestion ни разу не запускался | `docker compose -f docker-compose.prod.yml run --rm ingestion [--source volve|sodir|all]` (профиль `init`, в постоянный состав не входит; по умолчанию Volve) |
 | `geopulse-consumer` сразу `Exited`, в логах `ConsumeException: Subscribed topic not available` | в Kafka нет топика `production-daily`: подписка консьюмера топик не создаёт (KIP-361) | топик создаёт сам консьюмер при старте (ADR-015); если образ старый — `docker compose up -d --build consumer`, либо вручную: `kafka-topics.sh --bootstrap-server localhost:29092 --create --topic production-daily --partitions 1 --replication-factor 1 --if-not-exists` |
 | PostgreSQL заполнен, ClickHouse пуст | `chingest` не работал или упал | `logs chingest`, затем `docker compose -f docker-compose.prod.yml restart chingest` |
 | `/api/Analytics/summary` отдаёт нули | в ClickHouse нет суточных строк | проверить `select count() from gp.production_daily` (ожидаемо 15 634) |
@@ -237,7 +249,7 @@ docker compose -f docker-compose.prod.yml exec -T clickhouse clickhouse-client \
   --user <CLICKHOUSE_USER> --password <CLICKHOUSE_PASSWORD> -q "show databases"
 ```
 
-Типовые причины: OOM (лимит `1280m`, изнутри процесс ограничен `max_server_memory_usage` 1 ГиБ), неверный `CLICKHOUSE_PASSWORD` в `.env` (тогда падают `chingest`, `webapi`), таблицы ещё не созданы — их создаёт `chingest` при старте, отдельных DDL-скриптов в репозитории нет.
+Типовые причины: OOM (лимит `1536m`, изнутри процесс ограничен `max_server_memory_usage` 1.4 ГиБ), неверный `CLICKHOUSE_PASSWORD` в `.env` (тогда падают `chingest`, `webapi`), таблицы ещё не созданы — их создаёт `chingest` при старте, отдельных DDL-скриптов в репозитории нет.
 
 ### 3.5 Проблема с TLS-сертификатом Caddy
 
@@ -290,13 +302,13 @@ docker exec -i geopulse-postgres pg_restore -U <POSTGRES_USER> -d <POSTGRES_DB> 
 
 Куда складывать: локально в `/opt/geopulse/backup` (каталог `backup/` в `.gitignore`). Вынос копий за пределы сервера (S3, `rsync` на другую машину) в проекте **не реализован**.
 
-Что **не** покрыто бэкапом: ClickHouse (`gp.*` восстанавливается переигрыванием Kafka), тома Kafka (`kafkadata` — см. открытый вопрос 4), том `caddy_data` (сертификаты Caddy выпустит заново), файл `.env` (см. пункт ниже).
+Что **не** покрыто бэкапом: ClickHouse (`gp.*` восстанавливается переигрыванием Kafka), тома Kafka (`kafkadata` — см. раздел 7), том `caddy_data` (сертификаты Caddy выпустит заново), файл `.env` (см. пункт ниже).
 
 **`.env` бэкапится отдельно.** Файл лежит вне репозитория и содержит `DOMAIN`, `POSTGRES_PASSWORD`, `CLICKHOUSE_PASSWORD`, `DOCKER_TAG`. `scripts/backup-pg.sh` его **не** покрывает: скрипт делает только `pg_dump` внутри контейнера `geopulse-postgres`. Без `.env` стек не поднимется на новом сервере, поэтому копия ведётся вручную и хранится вне сервера (менеджер паролей или зашифрованный архив).
 
 ## 5. Мониторинг диска и ресурсов
 
-Сервер демо — 1 vCPU / 2 ГБ RAM / 32 ГБ диск, поэтому место на диске и память исчерпываются первыми.
+Сервер демо — 1 vCPU / 3 ГБ RAM / 32 ГБ диск (плюс swap), поэтому место на диске и память исчерпываются первыми.
 
 ```bash
 # свободное место и inode на хосте
@@ -334,7 +346,7 @@ logging:
 sudo du -sh /var/lib/docker/containers/*/*-json.log | sort -h | tail -5
 ```
 
-[УТОЧНИТЬ] — ротация (json-file, `max-size: 10m`, `max-file: 3`) в compose ещё не добавлена; после правки compose этот пункт станет утверждением без оговорок.
+Ротация (`json-file`, `max-size: 10m`, `max-file: 3`) в compose пока не задана — размер логов ограничен только `daemon.json` хоста; блоки `logging` следует добавить при ближайшей правке compose.
 
 ### 5.2 Лимиты памяти контейнеров
 
@@ -344,12 +356,15 @@ sudo du -sh /var/lib/docker/containers/*/*-json.log | sort -h | tail -5
 | --- | --- | --- | --- |
 | `postgres` | `256m` | БД небольшая: ~15 тыс. строк добычи плюс справочники | `OOMKilled: true` в `docker inspect`; `restart: unless-stopped` поднимает контейнер заново |
 | `kafka` | `768m` | JVM heap ограничен отдельно: `KAFKA_HEAP_OPTS=-Xmx384m` | то же: `OOMKilled`, затем перезапуск |
-| `clickhouse` | `1280m` | плюс `ulimits.nofile` 262144; изнутри ограничен `max_server_memory_usage` 1 ГиБ | то же: `OOMKilled`, затем перезапуск |
+| `clickhouse` | `1536m` | плюс `ulimits.nofile` 262144; изнутри ограничен `max_server_memory_usage` 1.4 ГиБ (потолок cgroup выше внутреннего лимита — запас на page cache) | то же: `OOMKilled`, затем перезапуск |
+| `qdrant` | `450m` | векторное хранилище RAG: коллекция `geopulse_docs` (768 измерений, Cosine) | то же: `OOMKilled`, затем перезапуск |
 | `consumer` | `256m` | .NET-сервис, читает Kafka и пишет в PostgreSQL | то же: `OOMKilled`, затем перезапуск |
-| `chingest` | `256m` | .NET-сервис, пишет в ClickHouse | то же: `OOMKilled`, затем перезапуск |
+| `chingest` | `256m` | .NET-сервис, пишет в ClickHouse и Qdrant | то же: `OOMKilled`, затем перезапуск |
 | `webapi` | `256m` | .NET-сервис, healthcheck `/health` каждые 10 с | то же: `OOMKilled`, затем перезапуск |
-| `caddy` | не задан | TLS и проксирование на `webapi:5146` | лимита нет — следить через `docker stats` |
-| `ingestion` | не задан | одноразовый запуск (`profiles: ["init"]`) | лимита нет — следить через `docker stats` |
+| `caddy` | `64m` | TLS и проксирование на `webapi:5146`; держит сертификаты, буферы и лог | то же: `OOMKilled`, затем перезапуск |
+| `ingestion` | не задан | одноразовый запуск (`profiles: ["init"]`, `--source volve|sodir|all`) | лимита нет — следить через `docker stats` |
+
+Сервисы профиля `observability` (`prometheus` 256m, `grafana` 192m, `node-exporter` 64m) поднимаются отдельно и в бюджет основного стека не входят.
 
 Проверка, был ли контейнер убит по памяти:
 
@@ -371,14 +386,14 @@ docker inspect -f '{{.Name}} OOMKilled={{.State.OOMKilled}} restarts={{.RestartC
 | k6: отчёты | p95 и объём ответа `GET /api/Reports/monthly.xlsx`, `monthly.csv`, `/wells/{npdWellBoreCode}.xlsx` | k6-сценарий через Caddy по домену | в фазе нагрузочного тестирования |
 | Отказ ClickHouse | поведение `/api/Analytics/*` и `/health` при недоступной аналитике | `docker compose -f docker-compose.prod.yml stop clickhouse`, затем серия запросов | в фазе нагрузочного тестирования |
 
-## 7. Открытые вопросы
+## 7. Операционные политики
 
-1. **Автобэкап не настроен.** Скрипт `scripts/backup-pg.sh` есть, cron-строки в проекте нет (только в `DEPLOY.md`). Ставить ли её автоматически в `bootstrap-server.sh` — [УТОЧНИТЬ].
-2. **Куда складывать бэкапы вне сервера** — регламента нет (S3 / rsync / второй сервер). [УТОЧНИТЬ].
-3. **Бэкап ClickHouse.** Отдельного скрипта нет; предполагается восстановление переигрыванием Kafka (суточные строки переигрываются из топика `production-daily`, помесячная аналитика считается на лету), но проверялся ли такой сценарий — [УТОЧНИТЬ].
-4. **Тома Kafka.** Статус: **решено** — данные брокера живут в именованном томе `kafkadata`, поэтому после пересоздания контейнера офсеты и данные топиков сохраняются; источник истины по конфигу — compose-файл (детали конфигурации здесь не дублируются). [УТОЧНИТЬ] — на момент сверки в `docker-compose.prod.yml` объявлены только `pgdata`, `chdata`, `caddy_data`, `caddy_config`: объявление `kafkadata` нужно подтвердить по актуальному compose.
-5. **Порт SSH.** `pipeline.yml` (job `deploy`) жёстко использует `port: 22`, хотя `bootstrap-server.sh` принимает `SSH_PORT` и открывает его в UFW. Если SSH на сервере не на 22, деплой из CI не пройдёт — [УТОЧНИТЬ], нужно ли выносить порт в секрет.
-6. **Мониторинг.** Алертов по `/health`, размеру DLQ и свободному месту на диске нет — только проверки внутри `deploy.sh` в момент релиза. Нужен ли внешний uptime-мониторинг — [УТОЧНИТЬ].
-7. **Откат миграций.** Механизм отката меняет только тег образа; `Down`-миграции не запускаются. Регламент для несовместимых миграций — [УТОЧНИТЬ].
+1. **Бэкап PostgreSQL — вручную через cron.** Автобэкап не автоматизирован: скрипт `scripts/backup-pg.sh` есть, но cron-строка (ежедневно в 02:30) устанавливается один раз вручную через `crontab -e` пользователя `deploy` (строка — в разделе 4). `bootstrap-server.sh` cron не ставит.
+2. **Хранение бэкапов.** Копии кладутся локально в `/opt/geopulse/backup` (каталог в `.gitignore`); вынос за пределы сервера (S3/rsync) в проекте не реализован и остаётся ответственностью оператора.
+3. **Восстановление ClickHouse — переигрывание Kafka.** Отдельного бэкапа ClickHouse нет: суточные строки переигрываются из топика `production-daily` (консьюмеры идемпотентны), помесячная аналитика считается на лету. Сценарий применим, пока данные Kafka не потеряны (том `kafkadata`).
+4. **Тома Kafka сохраняются.** Данные брокера живут в именованном томе `kafkadata` (объявлен в `volumes:` `docker-compose.prod.yml`), поэтому пересоздание контейнера `kafka` не теряет топики и офсеты.
+5. **Порт SSH — 22.** Job `deploy` в `pipeline.yml` использует порт `22` жёстко; `SSH_PORT` (по умолчанию 22) в `bootstrap-server.sh` влияет только на подготовку сервера (UFW и первый SSH-тест). CI-деплой предполагает SSH на 22.
+6. **Мониторинг.** Внешнего uptime-мониторинга и алертов (по `/health`, размеру DLQ, диску) нет — проверки выполняются только внутри `deploy.sh` в момент релиза. Ручной контроль — команды разделов 1 и 5.
+7. **Миграции EF Core — только вперёд.** Откат меняет тег образа, `Down`-миграции не запускаются. Несовместимые изменения схемы откатываются восстановлением из дампа (раздел 4), а не миграцией вниз.
 
-Последняя сверка с кодом: 2026-11-10
+Последняя сверка с кодом: 2026-12-14

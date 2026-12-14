@@ -33,13 +33,19 @@ GeoPulse — демонстрационная веб-система монито
 ## Архитектура
 
 ```
-Excel + WITSML-текст ──▶ Ingestion.Service ──▶ Kafka "production-daily"
-                                                  ├─▶ Consumer  ──▶ PostgreSQL (точечные данные)
-                                                  ├─▶ CHIngest  ──▶ ClickHouse gp (сырые события)
-                                                  └─▶ "production-daily-dlq" (ошибочные события)
+Volve:  Excel + WITSML-текст ──▶ Ingestion.Service (--source volve) ──▶ Kafka "production-daily"
+                                            ├─▶ Consumer ──▶ PostgreSQL (точечные данные)
+                                            ├─▶ CHIngest ──▶ ClickHouse gp (сырые события)
+                                            └─▶ "production-daily-dlq" (ошибочные события)
+
+SODIR:  data/sodir/*.csv ──▶ Ingestion.Service (--source sodir) ──▶ Kafka "sodir-ingest"
+                                            ├─▶ SodirConsumerWorker ──▶ PostgreSQL sodir_wellbores
+                                            └─▶ SodirCHIngestWorker ──▶ ClickHouse gp.field_production_monthly
+                                                                  └─▶ Qdrant geopulse_docs (768d)
 
 ClickHouse gp.production_daily (FINAL) ──▶ WebAPI (помесячная агрегация на лету)
 PostgreSQL public.* ──▶ WebAPI ──▶ web/ (Leaflet + ECharts) ──▶ Caddy
+Qdrant geopulse_docs ──▶ WebAPI (RAG: /api/documents/*)
 ```
 
 Подробно — сервисы, обоснование двух хранилищ, формат сообщений и партиционирование: [docs/architecture.md](docs/architecture.md).
@@ -67,6 +73,7 @@ dotnet run --project src/GeoPulse.Ingestion.Service -- --source all    # оба 
 | Документ | О чём |
 | --- | --- |
 | [docs/architecture.md](docs/architecture.md) | поток данных, роли сервисов, почему PostgreSQL и ClickHouse, Kafka как шина, формат сообщений |
+| [docs/architecture-audit.md](docs/architecture-audit.md) | аудит фактической архитектуры: структура solution, потоки данных, пробелы и техдолг |
 | [docs/domain.md](docs/domain.md) | предметная область, схемы PostgreSQL и ClickHouse, топики, датасет Volve, формулы |
 | [docs/development.md](docs/development.md) | локальный запуск с нуля, структура solution, тесты |
 | [docs/runbook.md](docs/runbook.md) | эксплуатация: команды на сервере, деплой, откат, диагностика, бэкапы |
@@ -77,8 +84,8 @@ dotnet run --project src/GeoPulse.Ingestion.Service -- --source all    # оба 
 
 Используется открытый набор **Volve** от Equinor под **Equinor Open Data Licence** (CC BY-NC-SA 4.0), источник — <https://www.equinor.com/energy/volve-data-sharing>. В репозитории лежат только две части набора: `data/Volve_Production_data/` (суточная добыча) и `data/Volve_Well_technical_data/WellWellbore/` (траектории); текст лицензии — `data/Volve_Production_data/license.txt`. На код репозитория лицензия данных не распространяется.
 
-## Открытые вопросы
+## Демо
 
-1. **Ссылка на демо.** Публичный адрес развёрнутого стенда в README не указан (домен задаётся в `.env` как `DOMAIN`) — [УТОЧНИТЬ].
+Публичный стенд: <https://geopulse-demo.duckdns.org> (домен задаётся в `.env` как `DOMAIN`).
 
-Последняя сверка с кодом: 2026-11-29
+Последняя сверка с кодом: 2026-12-14

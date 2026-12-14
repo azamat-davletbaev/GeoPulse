@@ -1,20 +1,26 @@
-# Структура проекта
-- Всё решение в src/, данные в data/, SQL-скрипты в sql/, тесты в tests/
-- Новый сервис = новая папка в src/ + csproj + `dotnet sln add`
-- Gateway — src/GeoPulse.WebAPI, неймспейсы GeoPulse.WebAPI.*
-- В корне решения файлов кода не создавать
+# Project Structure & Architecture
+- Solution layout: code in `src/`, datasets in `data/`, SQL scripts in `sql/`, tests in `tests/`. Never place code files in the repository root.
+- Do NOT create new background services/containers or console projects unless explicitly requested; reuse existing workers (`Consumer`, `CHIngest`, `WebAPI`, `Ingestion.Service`).
+- Gateway is `src/GeoPulse.WebAPI` (namespace `GeoPulse.WebAPI.*`).
+- Before planning new features or architectural changes, read `docs/architecture-audit.md` and `docs/architecture.md` to respect existing dependencies, Kafka topics, DB schemas, and the 3 GB RAM VPS limit.
 
-# Правила правок (экономия токенов)
-- Правки существующих файлов — только replace_in_file. write_to_file — только для новых файлов
-- Не перечитывать файл, если он уже был прочитан в этой сессии и не менялся с тех пор
-- Перед правкой C#-кода сначала посмотреть существующие контракты/интерфейсы в проекте, не придумывать свои
-- Не выводить содержимое файлов в ответ, если оно уже видно в контексте
-- Изменения в 3+ файлах: сначала краткий план с таблицей «файл → правка», затем реализация по плану
+# AI & RAG Stack
+- Implement all AI/RAG features in pure C# using `Microsoft.Extensions.AI` (`IChatClient`, `IEmbeddingGenerator`) and `Qdrant.Client`.
+- Vector DB is Qdrant only (collection `geopulse_docs`, 768 dimensions); use `QueryAsync` (never obsolete `SearchAsync`).
+- Do NOT introduce Python scripts for ingestion, chunking, or embedding generation.
 
-# Сборка и тесты
-- Сборка и тесты одной командой: dotnet build && dotnet test — не по одному проекту
-- Не запускать dotnet run для проверки мелких правок без запроса
+# Editing & Token Efficiency
+- Modify existing files ONLY via `replace_in_file`; use `write_to_file` only for new files.
+- Do NOT re-read a file if it was already read in the current session and hasn't changed.
+- Inspect existing C# contracts/interfaces before writing code; never invent duplicate abstractions.
+- Do NOT echo file contents in your response if already visible in context.
+- For changes touching 3+ files, output a brief `file -> change` table first, then implement.
 
-# Общение
-- Не повторять мою задачу в ответе. Начинать сразу с результата
-- Если что-то неясно — один уточняющий вопрос вместо догадки
+# Build & Verification
+- Build and test the whole solution in one command (`dotnet build GeoPulse.slnx && dotnet test --filter 'FullyQualifiedName!~Integration'`), never project-by-project.
+- Ensure 0 compiler warnings and `dotnet format --verify-no-changes` passes.
+- Do NOT run `dotnet run` for minor edits unless explicitly asked.
+
+# Communication
+- Reply in Russian, concisely, without repeating the user's prompt. Start directly with the result.
+- If requirements are ambiguous, ask one clarifying question instead of guessing.

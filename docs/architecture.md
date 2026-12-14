@@ -33,7 +33,17 @@ flowchart LR
     CHI -->|"SELECT npd_well_bore_code, id FROM wells"| PG
     CHI --> DLQ
     CH -->|"production_daily FINAL, агрегация на лету"| API
+
+    SODIR_CSV["data/sodir/*.csv<br/>(wellbore_* / field_* )"] --> SODIR_ING[Ingestion.Service<br/>--source sodir]
+    SODIR_ING -->|"sodir.wellbore, sodir.field.production.monthly,<br/>sodir.field.description"| SK[(Kafka<br/>sodir-ingest)]
+    SK --> SCON[SodirConsumerWorker<br/>(в Consumer)]
+    SK --> SCHI[SodirCHIngestWorker<br/>(в CHIngest)]
+    SCON -->|"ON CONFLICT DO UPDATE"| SODIR_PG[(PostgreSQL<br/>sodir_wellbores)]
+    SCHI -->|"ReplacingMergeTree"| SODIR_CH[(ClickHouse<br/>gp.field_production_monthly)]
+    SCHI -->|"чанкинг + эмбеддинги 768d"| QD[(Qdrant<br/>geopulse_docs)]
+
     API[GeoPulse.WebAPI] -->|"скважины, суточная добыча, траектории"| PG
+    API -->|"RAG /api/documents/*"| QD
     WEB["web/ — Leaflet + ECharts<br/>(статика из WebAPI)"] -->|"fetch /api/*"| API
     CADDY[Caddy] -->|"reverse_proxy webapi:5146"| API
 ```
@@ -45,11 +55,12 @@ flowchart LR
 | Сервис | Читает | Пишет | Зачем существует |
 | --- | --- | --- | --- |
 | `GeoPulse.Ingestion.Service` | Volve: Excel `data/Volve_Production_data/Volve production data.xlsx` (лист `Daily Production Data`), текстовые файлы `data/Volve_Well_technical_data/WellWellbore/**/*_ACTUAL`; SODIR: CSV `data/sodir/*.csv` | Kafka: Volve → `production-daily`, SODIR → `sodir-ingest` | Единственное место, где разбираются «сырые» датасеты Volve и SODIR. В БД не пишет вообще: его задача — превратить файлы в события. Контур выбирается флагом `--source` (`volve`, `sodir` или `all`; по умолчанию `volve`), поэтому CI и существующие команды работают без изменений. Запускается одноразово (`profiles: ["init"]` в обоих compose-файлах, `docker compose run --rm ingestion [--source ...]`). |
-| `GeoPulse.Consumer` | Kafka `production-daily` (группа `geopulse-consumer`), `Kafka:BatchSize` (по умолчанию 500) | PostgreSQL: `wells` (upsert по `npd_well_bore_code`), `daily_production` (`ON CONFLICT (well_id, date) DO NOTHING`), `well_trajectories` (`ON CONFLICT (well_id, md) DO NOTHING`), `well_trajectory_meta` (upsert по `well_id`); Kafka `production-daily-dlq` | «Точечное» хранилище: на старте сам применяет EF Core миграции (`db.Database.MigrateAsync`), затем идемпотентно переносит события в PostgreSQL. |
-| `GeoPulse.CHIngest` | Kafka `production-daily` (группа `geopulse-chingest`), PostgreSQL `wells` через общий `WellIdCache` (первый запрос читает справочник целиком, промах уточняется точечным `SELECT id`) | ClickHouse: `gp.wells`, `gp.production_daily` (движок `ReplacingMergeTree`); Kafka `production-daily-dlq` | Второй независимый читатель того же топика: складывает сырые суточные события в колоночную БД для аналитики. События `well.trajectory` распознаёт, но в ClickHouse не пишет (геометрия — не таймсерия). Схему создаёт через `ClickHouseSchema.EnsureAsync`. |
+| `GeoPulse.Consumer` | Volve: Kafka `production-daily` (группа `geopulse-consumer`), `Kafka:BatchSize` (по умолчанию 500); SODIR: `sodir-ingest` (группа `geopulse-sodir-consumer`, второй hosted service `SodirConsumerWorker`) | PostgreSQL: `wells` (upsert по `npd_well_bore_code`), `daily_production` (`ON CONFLICT (well_id, date) DO NOTHING`), `well_trajectories` (`ON CONFLICT (well_id, md) DO NOTHING`), `well_trajectory_meta` (upsert по `well_id`), `sodir_wellbores` (`ON CONFLICT (npd_well_bore_code) DO UPDATE`); Kafka `production-daily-dlq` / `sodir-ingest-dlq` | «Точечное» хранилище: на старте сам применяет EF Core миграции (`db.Database.MigrateAsync`), затем идемпотентно переносит события в PostgreSQL. |
+| `GeoPulse.CHIngest` | Volve: Kafka `production-daily` (группа `geopulse-chingest`), PostgreSQL `wells` через общий `WellIdCache` (первый запрос читает справочник целиком, промах уточняется точечным `SELECT id`); SODIR: `sodir-ingest` (группа `geopulse-sodir-chingest`, второй hosted service `SodirCHIngestWorker`) | ClickHouse: `gp.wells`, `gp.production_daily`, `gp.field_production_monthly` (движок `ReplacingMergeTree`); Qdrant `geopulse_docs` (чанкинг описаний + эмбеддинги); Kafka `production-daily-dlq` / `sodir-ingest-dlq` | Второй независимый читатель того же топика: складывает сырые суточные события в колоночную БД для аналитики; SODIR-контур пишет помесячную добычу в ClickHouse и индексирует описания месторождений в Qdrant. События `well.trajectory` распознаёт, но в ClickHouse не пишет (геометрия — не таймсерия). Схему создаёт через `ClickHouseSchema.EnsureAsync`. |
 | `GeoPulse.WebAPI` | PostgreSQL: `wells`, `well_locations`, `well_trajectory_meta`, `daily_production`, `well_trajectories`; ClickHouse `gp.production_daily FINAL` (помесячные суммы считаются на лету, `GROUP BY well_id, year, month`) | Ничего (read-only); отдаёт статику `web/` (`UseStaticFiles`) и `/swagger` | Единая точка входа для клиента: REST API + раздача фронтенда. |
 | `postgres` (`postgres:17-alpine`) | — | — | Точечные данные, справочники, уникальные ограничения. |
 | `clickhouse` (`clickhouse/clickhouse-server:24.8`) | — | — | Сырые суточные события; помесячная аналитика агрегируется из них на лету. |
+| `qdrant` (`qdrant/qdrant:latest`, gRPC 6334 / HTTP 6333) | — | — | Векторное хранилище RAG: коллекция `geopulse_docs` (768 измерений, Cosine). Только внутренняя сеть, порты наружу не публикуются. |
 | `kafka` (`apache/kafka:4.0.0`, один узел KRaft: `KAFKA_PROCESS_ROLES=broker,controller`) | — | — | Шина между импортом и двумя читателями. |
 | `kafka-ui` (`provectuslabs/kafka-ui:latest`, порт 8080) | — | — | Только локальная разработка (`docker-compose.yml`); в прод-стек не входит. |
 | `caddy` (`caddy:2.8-alpine`) | — | — | Единственный контейнер, смотрящий наружу (80/443): TLS Let's Encrypt для `DOMAIN` плюс резервный вход по `http://{$FALLBACK_IP}`. Проксирует всё на `webapi:5146`. |
@@ -127,12 +138,14 @@ Kafka здесь решает три конкретные задачи, кото
 
 | Топик | Кто пишет | Кто читает | Партиции |
 | --- | --- | --- | --- |
-| `production-daily` | `Ingestion.Service` | `Consumer` (группа `geopulse-consumer`), `CHIngest` (группа `geopulse-chingest`) | 3 в проде (`KAFKA_NUM_PARTITIONS`, `TOPIC_PARTITIONS=3` в `deploy.sh`), 1 в локальном compose |
+| `production-daily` | `Ingestion.Service` (`--source volve`) | `Consumer` (группа `geopulse-consumer`), `CHIngest` (группа `geopulse-chingest`) | 3 в проде (`KAFKA_NUM_PARTITIONS`, `TOPIC_PARTITIONS=3` в `deploy.sh`), 1 в локальном compose |
 | `production-daily-dlq` | `Consumer`, `CHIngest` | автоматических читателей нет — разбирается вручную (Kafka UI / `kafka-console-consumer`) | те же правила автосоздания |
+| `sodir-ingest` | `Ingestion.Service` (`--source sodir`) | `SodirConsumerWorker` (группа `geopulse-sodir-consumer`), `SodirCHIngestWorker` (группа `geopulse-sodir-chingest`) | те же правила: 1 локально, 3 в проде |
+| `sodir-ingest-dlq` | `SodirConsumerWorker`, `SodirCHIngestWorker` | автоматических читателей нет — разбирается вручную | те же правила автосоздания |
 
-Третьего топика нет: все три типа событий (`well.registered`, `well.trajectory`, `production.daily`) идут в **один** топик `production-daily` — так их порядок внутри скважины гарантирован. `deploy.sh` создаёт оба топика идемпотентно (`--if-not-exists`).
+В каждом контуре топик данных один. Volve: все три типа событий (`well.registered`, `well.trajectory`, `production.daily`) идут в **один** топик `production-daily` — так их порядок внутри скважины гарантирован. SODIR: три типа (`sodir.wellbore`, `sodir.field.production.monthly`, `sodir.field.description`) идут в `sodir-ingest`. `deploy.sh` создаёт все четыре топика идемпотентно (`--if-not-exists`).
 
-**Кто создаёт топик данных.** Кроме `deploy.sh`, топик `production-daily` создаёт сам консьюмер при старте (`GeoPulse.Messaging.TopicProvisioner`, вызывается из `Consumer` и `CHIngest`): подписка на отсутствующий топик возвращает `UNKNOWN_TOPIC_OR_PARTITION`, а Kafka с KIP-361 не создаёт топик по запросу метаданных консьюмера — ни `KAFKA_AUTO_CREATE_TOPICS_ENABLE`, ни `allow.auto.create.topics` этого не исправляют. Поэтому порядок запуска «ingestion → консьюмеры» больше не обязателен: при первом старте топик создаётся с числом партиций из `Kafka:TopicPartitions` (по умолчанию 1) и `Kafka:ReplicationFactor` (по умолчанию 1), а если топик уже есть — логируется «уже существует». Топик `production-daily-dlq` появляется от продюсера DLQ при первом ошибочном сообщении.
+**Кто создаёт топики данных.** Кроме `deploy.sh`, топики `production-daily` и `sodir-ingest` создают сами консьюмеры при старте (`GeoPulse.Messaging.TopicProvisioner`, вызывается из `Consumer`, `CHIngest`, `SodirConsumerWorker` и `SodirCHIngestWorker`): подписка на отсутствующий топик возвращает `UNKNOWN_TOPIC_OR_PARTITION`, а Kafka с KIP-361 не создаёт топик по запросу метаданных консьюмера — ни `KAFKA_AUTO_CREATE_TOPICS_ENABLE`, ни `allow.auto.create.topics` этого не исправляют. Поэтому порядок запуска «ingestion → консьюмеры» больше не обязателен: при первом старте топик создаётся с числом партиций из `Kafka:TopicPartitions` (по умолчанию 1) и `Kafka:ReplicationFactor` (по умолчанию 1), а если топик уже есть — логируется «уже существует». Топики `production-daily-dlq` и `sodir-ingest-dlq` появляются от продюсера DLQ при первом ошибочном сообщении.
 
 ### 4.3 Ключ сообщения и партиционирование
 
@@ -231,19 +244,19 @@ producer.Produce(topic, new Message<string, string> { Key = key, Value = value }
 
 ## 5. Топология запуска
 
-**Локально (`docker-compose.yml`)** — 7 сервисов: `postgres` (5432), `clickhouse` (8123, 9000), `kafka` (9092, healthcheck), `kafka-ui` (8080), `consumer`, `chingest` и `webapi` (5146). Все три .NET-сервиса собираются из локальных исходников (`build:`), учётные данные зашиты в сам файл (`geopulse`/`geopulse`, БД `geopulse_core` и `gp`), `.env` не нужен; сервисы стартуют по `depends_on: service_healthy` (postgres/clickhouse/kafka). `ingestion` — единственный контейнер импорта (профиль `init`, в `up -d` не входит): `docker compose --profile init run --rm ingestion [--source volve|sodir|all]`, по умолчанию Volve; альтернативно импорт запускается с хоста (`dotnet run --project src/GeoPulse.Ingestion.Service -- --source all`). `caddy` в локальный compose **не входит** — TLS локально не нужен.
+**Локально (`docker-compose.yml`)** — 8 сервисов: `postgres` (5432), `clickhouse` (8123, 9000), `qdrant` (6333 HTTP, 6334 gRPC), `kafka` (9092, healthcheck), `kafka-ui` (8080), `consumer`, `chingest` и `webapi` (5146). Все три .NET-сервиса собираются из локальных исходников (`build:`), учётные данные зашиты в сам файл (`geopulse`/`geopulse`, БД `geopulse_core` и `gp`), `.env` не нужен; сервисы стартуют по `depends_on: service_healthy` (postgres/clickhouse/kafka/qdrant). `ingestion` — единственный контейнер импорта (профиль `init`, в `up -d` не входит): `docker compose --profile init run --rm ingestion [--source volve|sodir|all]`, по умолчанию Volve; альтернативно импорт запускается с хоста (`dotnet run --project src/GeoPulse.Ingestion.Service -- --source all`). `caddy` в локальный compose **не входит** — TLS локально не нужен.
 
-**Прод (`docker-compose.prod.yml`)** — 7 постоянных сервисов: `postgres`, `kafka`, `clickhouse`, `consumer`, `chingest`, `webapi`, `caddy`; плюс одноразовый `ingestion` в профиле `init` (образ `geopulse-ingestion`, контур выбирается аргументом `--source`). Наружу опубликованы только 80/443 у Caddy; `postgres`, `kafka`, `clickhouse` и `webapi` портов не публикуют. Образы приложения — `ghcr.io/${OWNER}/geopulse-*:${DOCKER_TAG}`.
+**Прод (`docker-compose.prod.yml`)** — 8 постоянных сервисов: `postgres`, `kafka`, `clickhouse`, `qdrant`, `consumer`, `chingest`, `webapi`, `caddy`; плюс одноразовый `ingestion` в профиле `init` (образ `geopulse-ingestion`, контур выбирается аргументом `--source volve|sodir|all`). Наружу опубликованы только 80/443 у Caddy; `postgres`, `kafka`, `clickhouse`, `qdrant` и `webapi` портов не публикуют. Образы приложения — `ghcr.io/${OWNER}/geopulse-*:${DOCKER_TAG}`.
 
-Внутренние адреса, к которым обращаются сервисы: `postgres:5432`, `kafka:29092`, `clickhouse:8123`, `webapi:5146`.
+Внутренние адреса, к которым обращаются сервисы: `postgres:5432`, `kafka:29092`, `clickhouse:8123`, `qdrant:6334` (gRPC; HTTP — 6333), `webapi:5146`.
 
-## 6. Открытые вопросы
+## 6. Подтверждённые факты
 
-1. **Число партиций `production-daily`.** В `docker-compose.yml` `KAFKA_NUM_PARTITIONS: 1`, в `docker-compose.prod.yml` — `3`, `deploy.sh` создаёт топик с `TOPIC_PARTITIONS=3`. Локально и в проде поведение партиционирования поэтому разное. Какое значение считать эталонным — [УТОЧНИТЬ].
-2. **Контрольные числа пайплайна** (15 634 строки добычи, 7 скважин, 526 агрегатов, `totalOilVol` ≈ 10 037 080.61) взяты из `README.md`; в этом документе они не перепроверялись на живом стенде — [УТОЧНИТЬ] после полного прогона ingestion.
-3. **`kafka-ui` в проде.** В прод-стеке его нет; нужен ли он на сервере для разбора DLQ — [УТОЧНИТЬ].
-4. **Число таблиц PostgreSQL.** Реализовано 5 таблиц (`wells`, `daily_production`, `well_locations`, `well_trajectories`, `well_trajectory_meta`); ранее существовавшая `analytics.monthly_production` удалена как неиспользуемая. Нужны ли в PostgreSQL дополнительные сущности из исходного набора Volve (отчёты бурения, перфорации, керн) — [УТОЧНИТЬ].
-5. **Ретраи и мониторинг DLQ.** Автоматического ретрая/переупаковки DLQ и алертов по её размеру в коде нет. Нужен ли отдельный процесс разбора — [УТОЧНИТЬ].
+1. **Партиции `production-daily` и `sodir-ingest`.** В `docker-compose.yml` `KAFKA_NUM_PARTITIONS: 1`, в `docker-compose.prod.yml` — `3`; `deploy.sh` создаёт все четыре топика с `TOPIC_PARTITIONS=3` (`--partitions 3`). Эталоном для прода считается 3 партиции; локальная разработка использует 1 (это же значение по умолчанию `Kafka:TopicPartitions`, применяемое `TopicProvisioner`, если топик ещё не создан `deploy.sh`). Разница осознанная, а не ошибка.
+2. **Контрольные числа пайплайна подтверждены.** После полного прогона ingestion на локальном стенде: `GET /api/Analytics/summary` → `totalOilVol = 10 037 080.61`, `totalDays = 15 634`; `GET /api/Analytics/monthly` по всем 7 скважинам — 526 агрегатов (по скважине 5351 — 104 строки). Значения совпали с прежними `gp.monthly_production` (см. `docs/decisions.md`, ADR-018).
+3. **`kafka-ui` — только локально.** В прод-стек `kafka-ui` не входит намеренно; разбор DLQ на сервере выполняется вручную через `kafka-console-consumer.sh` (команда — в `docs/runbook.md`, раздел 1).
+4. **Таблиц PostgreSQL — 6.** Реализовано шесть таблиц: `wells`, `daily_production`, `well_locations`, `well_trajectories`, `well_trajectory_meta`, `sodir_wellbores`. Ранее существовавшая `analytics.monthly_production` удалена как неиспользуемая (миграция `DropUnusedAnalyticsMonthlyProduction`). Дополнительные сущности исходного набора Volve (отчёты бурения, перфорации, керн) не импортируются — осознанное ограничение текущего контура.
+5. **Ретраев и алертов DLQ нет.** Автоматического реплея/переупаковки DLQ и алертов по её размеру в коде нет; сообщения разбираются вручную (пункт 3). Реплей и алертинг зафиксированы как кандидаты на доработку в `docs/architecture-audit.md`.
 
 ## 7. Контур SODIR (справочные данные + RAG)
 
@@ -271,4 +284,4 @@ data/sodir/*.csv ─▶ GeoPulse.Ingestion.Service --source sodir (one-shot, pro
 - **AI-провайдеры**: локально — Ollama (`qwen3:8b`, `nomic-embed-text`, профиль `local-ai`, ROCm); в проде — DeepSeek (`deepseek-chat`) + настраиваемый OpenAI-совместимый embedding (`AI:Embedding:*`).
 - **Новые эндпоинты**: `GET /api/documents/search`, `POST /api/documents/ask` (RAG по описаниям месторождений).
 
-Последняя сверка с кодом: 2026-12-13
+Последняя сверка с кодом: 2026-12-14
