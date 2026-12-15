@@ -147,6 +147,7 @@ namespace GeoPulse.Infrastructure
                 builder.Property(field => field.HcType).HasMaxLength(50);
                 builder.Property(field => field.FactPageUrl).HasMaxLength(300);
                 builder.Property(field => field.FactMapUrl).HasMaxLength(300);
+                builder.Property(field => field.GeometryGeoJson).HasColumnType("jsonb");
             });
 
             modelBuilder.Entity<SodirLicenceEntity>(builder =>
@@ -165,6 +166,7 @@ namespace GeoPulse.Infrastructure
                 builder.Property(licence => licence.AdditAreaTo).HasMaxLength(50);
                 builder.Property(licence => licence.FactPageUrl).HasMaxLength(300);
                 builder.Property(licence => licence.FactMapUrl).HasMaxLength(300);
+                builder.Property(licence => licence.GeometryGeoJson).HasColumnType("jsonb");
             });
 
             modelBuilder.Entity<SodirWellboreFormationTopEntity>(builder =>
@@ -180,6 +182,15 @@ namespace GeoPulse.Infrastructure
             });
 
             ApplySnakeCaseNames(modelBuilder);
+
+            // Авто-snake_case превращает "GeoJson" в "geo_json"; чтобы колонка называлась
+            // единообразно geometry_geojson, фиксируем имя явно после авто-переименования.
+            modelBuilder.Entity<SodirFieldEntity>()
+                .Property(field => field.GeometryGeoJson)
+                .HasColumnName("geometry_geojson");
+            modelBuilder.Entity<SodirLicenceEntity>()
+                .Property(licence => licence.GeometryGeoJson)
+                .HasColumnName("geometry_geojson");
         }
 
         /// <summary>Приводит имена колонок к snake_case.</summary>

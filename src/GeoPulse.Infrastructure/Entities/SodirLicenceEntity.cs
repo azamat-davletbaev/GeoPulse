@@ -68,5 +68,8 @@ namespace GeoPulse.Infrastructure.Entities
 
         /// <summary>Дата синхронизации НПД.</summary>
         public DateOnly? DateSyncNpd { get; set; }
+
+        /// <summary>Геометрия активной лицензии (GeoJSON WGS84, колонка jsonb) из map_licences.csv.</summary>
+        public string? GeometryGeoJson { get; set; }
     }
 }

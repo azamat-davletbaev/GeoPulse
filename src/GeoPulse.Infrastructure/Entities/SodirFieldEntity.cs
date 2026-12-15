@@ -65,5 +65,8 @@ namespace GeoPulse.Infrastructure.Entities
 
         /// <summary>Дата синхронизации НПД.</summary>
         public DateOnly? DateSyncNpd { get; set; }
+
+        /// <summary>Контур месторождения (GeoJSON WGS84, колонка jsonb) из map_fields.csv.</summary>
+        public string? GeometryGeoJson { get; set; }
     }
 }

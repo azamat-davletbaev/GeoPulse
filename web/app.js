@@ -119,6 +119,27 @@
   const BOTTOMHOLE_PANE = 'bottomholes';
   const BOTTOMHOLE_PANE_Z_INDEX = 380;
 
+  // Слои SODIR (лицензии и контуры месторождений). Пейны ниже подписей (250) и
+  // траекторий (390), чтобы скважины Volve оставались поверх; по умолчанию выключены.
+  const LICENCE_PANE = 'licences';
+  const LICENCE_PANE_Z_INDEX = 210;
+  const FIELD_PANE = 'fields';
+  const FIELD_PANE_Z_INDEX = 220;
+  const SODIR_LICENCE_STYLE = {
+    color: '#3b82f6',
+    weight: 1.25,
+    opacity: 0.9,
+    fillColor: '#3b82f6',
+    fillOpacity: 0.06
+  };
+  const SODIR_FIELD_STYLE = {
+    color: '#16a34a',
+    weight: 1.5,
+    opacity: 0.9,
+    fillColor: '#16a34a',
+    fillOpacity: 0.08
+  };
+
   const FALLBACK_CENTER = [0, 0];
   const FALLBACK_ZOOM = 2;
 
@@ -152,6 +173,12 @@
   // Токен отложенной подгонки: новый выбор или закрытие панели отменяют предыдущую,
   // чтобы запоздавший fitBounds не перебил актуальный вид карты.
   let panelFitToken = 0;
+  // Слои SODIR: слой Leaflet и чекбокс-переключатель. Слой не добавляется на карту,
+  // пока пользователь не включит соответствующий флажок.
+  const sodirLayers = {
+    licences: { layer: null, toggle: null },
+    fields: { layer: null, toggle: null }
+  };
 
   function el(id) {
     return document.getElementById(id);
@@ -1338,6 +1365,111 @@
     return layer;
   }
 
+  // ------------------------------------------------------------------
+  // Слои SODIR: лицензии и контуры месторождений (GeoJSON из /api/sodir/*)
+  // ------------------------------------------------------------------
+
+  function popupRow(label, value) {
+    if (value === null || value === undefined || value === '') {
+      return '';
+    }
+    return `<div class="sodir-popup-row"><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`;
+  }
+
+  function popupLink(label, url) {
+    if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) {
+      return '';
+    }
+    return `<div class="sodir-popup-row"><dt>${escapeHtml(label)}</dt>` +
+      `<dd><a href="${escapeHtml(url)}" target="_blank" rel="noopener">Открыть на FactMaps</a></dd></div>`;
+  }
+
+  function licencePopupHtml(properties) {
+    const props = properties || {};
+    const rows =
+      popupRow('Статус', props.status) +
+      popupRow('Район', props.mainArea) +
+      popupRow('Фаза', props.phaseCurrent) +
+      popupLink('Карта', props.factMapUrl);
+    return `<div class="sodir-popup"><div class="sodir-popup-title">Лицензия ${escapeHtml(props.name || '')}</div>` +
+      `<dl class="sodir-popup-list">${rows}</dl></div>`;
+  }
+
+  function fieldPopupHtml(properties) {
+    const props = properties || {};
+    const rows =
+      popupRow('Статус', props.currentActivityStatus) +
+      popupRow('Район', props.mainArea) +
+      popupRow('Углеводороды', props.hcType) +
+      popupLink('Карта', props.factMapUrl);
+    return `<div class="sodir-popup"><div class="sodir-popup-title">Месторождение ${escapeHtml(props.fieldName || '')}</div>` +
+      `<dl class="sodir-popup-list">${rows}</dl></div>`;
+  }
+
+  function syncSodirLayer(kind) {
+    const state = sodirLayers[kind];
+    if (state.layer === null || state.toggle === null) {
+      return;
+    }
+    if (state.toggle.checked) {
+      state.layer.addTo(map);
+    } else {
+      map.removeLayer(state.layer);
+    }
+  }
+
+  function buildSodirLayer(geojson, pane, style, popupBuilder) {
+    return L.geoJSON(geojson, {
+      pane: pane,
+      style: style,
+      onEachFeature: (feature, layer) => {
+        layer.bindPopup(() => popupBuilder(feature.properties));
+      }
+    });
+  }
+
+  // Загружает оба слоя SODIR и вешает чекбоксы. Ошибки не валят карту скважин.
+  async function loadSodirLayers() {
+    sodirLayers.licences.toggle = el('toggle-licences');
+    sodirLayers.fields.toggle = el('toggle-fields');
+
+    const bindToggle = (kind) => {
+      const state = sodirLayers[kind];
+      if (state.toggle !== null) {
+        state.toggle.addEventListener('change', () => syncSodirLayer(kind));
+      }
+    };
+    bindToggle('licences');
+    bindToggle('fields');
+
+    try {
+      const [licences, fields] = await Promise.all([
+        fetchJson('/api/sodir/licences').catch((error) => {
+          console.warn('Слой лицензий SODIR не загружен', error);
+          return null;
+        }),
+        fetchJson('/api/sodir/fields').catch((error) => {
+          console.warn('Слой месторождений SODIR не загружен', error);
+          return null;
+        })
+      ]);
+
+      if (licences !== null) {
+        sodirLayers.licences.layer = buildSodirLayer(
+          licences, LICENCE_PANE, SODIR_LICENCE_STYLE, licencePopupHtml);
+        syncSodirLayer('licences');
+      }
+
+      if (fields !== null) {
+        sodirLayers.fields.layer = buildSodirLayer(
+          fields, FIELD_PANE, SODIR_FIELD_STYLE, fieldPopupHtml);
+        syncSodirLayer('fields');
+      }
+    } catch (error) {
+      console.warn('Слои SODIR не загружены', error);
+    }
+  }
+
   function showLoadError(error) {
     el('panel-title').textContent = 'Ошибка загрузки';
     el('panel-error').textContent =
@@ -1378,6 +1510,19 @@
       labelPane.style.zIndex = LABEL_PANE_Z_INDEX;
     }
 
+    // Пейны полигонов SODIR — ниже подписей и скважин Volve.
+    map.createPane(LICENCE_PANE);
+    const licencePane = map.getPane(LICENCE_PANE);
+    if (licencePane) {
+      licencePane.style.zIndex = LICENCE_PANE_Z_INDEX;
+    }
+
+    map.createPane(FIELD_PANE);
+    const fieldPane = map.getPane(FIELD_PANE);
+    if (fieldPane) {
+      fieldPane.style.zIndex = FIELD_PANE_Z_INDEX;
+    }
+
     const baseLayer = L.tileLayer(TILE_URL, {
       maxZoom: TILE_MAX_ZOOM,
       attribution: TILE_ATTRIBUTION
@@ -1387,6 +1532,11 @@
     // пока ждём /api/wells, и полёт начнётся на пустой (ещё не отрисованной) карте.
     const tilesReady = whenTilesReady(baseLayer, INTRO_TILE_WAIT_MS);
     createLabelLayer(map);
+
+    // Слои SODIR грузятся параллельно скважинам и по умолчанию выключены.
+    loadSodirLayers().catch((error) => {
+      console.warn('Слои SODIR не загружены', error);
+    });
 
     const located = [];
 

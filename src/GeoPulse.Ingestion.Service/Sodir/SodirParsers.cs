@@ -219,5 +219,140 @@ namespace GeoPulse.Ingestion.Service.Sodir
                 };
             }
         }
+
+        /// <summary>
+        /// Парсит map_licences.csv: только активные лицензии (prlStatus == ACTIVE,
+        /// регистронезависимо), сгруппированные по prlNpdidLicence, с объединением активных
+        /// блоков одной лицензии в один GeoJSON (Polygon/MultiPolygon, WGS84). Невалидные WKT
+        /// пропускаются с предупреждением <paramref name="onWarning"/>.
+        /// </summary>
+        public static IEnumerable<SodirLicencePolygonData> ParseLicencePolygons(
+            CsvTable table,
+            Action<string>? onWarning = null)
+        {
+            var grouped = new Dictionary<int, List<string[]>>();
+            var order = new List<int>();
+
+            foreach (var row in table.Rows)
+            {
+                var licenceId = CsvValue.ToInt(table.Get(row, "prlNpdidLicence"));
+                if (licenceId is null)
+                {
+                    continue;
+                }
+
+                // Активность определяется prlStatus (в текущем экстракте prlDateValidTo
+                // заполнена всегда, поэтому фильтр по её пустоте дал бы ноль строк).
+                var status = CsvValue.ToText(table.Get(row, "prlStatus"));
+                if (!string.Equals(status, "ACTIVE", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (!grouped.TryGetValue(licenceId.Value, out var rows))
+                {
+                    rows = new List<string[]>();
+                    grouped[licenceId.Value] = rows;
+                    order.Add(licenceId.Value);
+                }
+
+                rows.Add(row);
+            }
+
+            foreach (var licenceId in order)
+            {
+                var rows = grouped[licenceId];
+                var first = rows[0];
+                var name = CsvValue.ToText(table.Get(first, "prlName")) ?? string.Empty;
+                var status = CsvValue.ToText(table.Get(first, "prlStatus"));
+
+                var wkts = rows
+                    .Select(row => table.Get(row, "prlAreaGeometryWKT"))
+                    .Where(wkt => !string.IsNullOrWhiteSpace(wkt))
+                    .ToList();
+
+                var geoJson = WktGeoJson.ConvertMany(wkts, out var skipped);
+                if (skipped > 0)
+                {
+                    onWarning?.Invoke($"Лицензия {licenceId}: пропущено невалидных WKT {skipped} из {wkts.Count}");
+                }
+
+                if (geoJson is null)
+                {
+                    continue;
+                }
+
+                yield return new SodirLicencePolygonData
+                {
+                    NpdidLicence = licenceId,
+                    Name = name,
+                    Status = status,
+                    GeometryGeoJson = geoJson
+                };
+            }
+        }
+
+        /// <summary>
+        /// Парсит map_fields.csv: контуры месторождений, сгруппированные по fldNpdidField,
+        /// с объединением полигонов в один GeoJSON (Polygon/MultiPolygon, WGS84).
+        /// Невалидные WKT пропускаются с предупреждением <paramref name="onWarning"/>.
+        /// </summary>
+        public static IEnumerable<SodirFieldPolygonData> ParseFieldPolygons(
+            CsvTable table,
+            Action<string>? onWarning = null)
+        {
+            var grouped = new Dictionary<int, List<string[]>>();
+            var order = new List<int>();
+
+            foreach (var row in table.Rows)
+            {
+                var fieldId = CsvValue.ToInt(table.Get(row, "fldNpdidField"));
+                if (fieldId is null)
+                {
+                    continue;
+                }
+
+                if (!grouped.TryGetValue(fieldId.Value, out var rows))
+                {
+                    rows = new List<string[]>();
+                    grouped[fieldId.Value] = rows;
+                    order.Add(fieldId.Value);
+                }
+
+                rows.Add(row);
+            }
+
+            foreach (var fieldId in order)
+            {
+                var rows = grouped[fieldId];
+                var first = rows[0];
+                var fieldName = CsvValue.ToText(table.Get(first, "fldName")) ?? string.Empty;
+                var status = CsvValue.ToText(table.Get(first, "fldCurrentActivitySatus"));
+
+                var wkts = rows
+                    .Select(row => table.Get(row, "fldAreaGeometryWKT"))
+                    .Where(wkt => !string.IsNullOrWhiteSpace(wkt))
+                    .ToList();
+
+                var geoJson = WktGeoJson.ConvertMany(wkts, out var skipped);
+                if (skipped > 0)
+                {
+                    onWarning?.Invoke($"Месторождение {fieldId}: пропущено невалидных WKT {skipped} из {wkts.Count}");
+                }
+
+                if (geoJson is null)
+                {
+                    continue;
+                }
+
+                yield return new SodirFieldPolygonData
+                {
+                    NpdidField = fieldId,
+                    FieldName = fieldName,
+                    CurrentActivityStatus = status,
+                    GeometryGeoJson = geoJson
+                };
+            }
+        }
     }
 }

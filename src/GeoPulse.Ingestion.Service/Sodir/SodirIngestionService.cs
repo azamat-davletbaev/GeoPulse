@@ -38,6 +38,8 @@ namespace GeoPulse.Ingestion.Service.Sodir
             var field = ResolvePath("Sodir:Field");
             var licence = ResolvePath("Sodir:Licence");
             var formationTop = ResolvePath("Sodir:WellboreFormationTop");
+            var licencePolygon = ResolvePath("Sodir:LicencePolygon");
+            var fieldPolygon = ResolvePath("Sodir:FieldPolygon");
 
             using var producer = new ProducerBuilder<string, string>(
                 new ProducerConfig { BootstrapServers = bootstrapServers }).Build();
@@ -51,19 +53,24 @@ namespace GeoPulse.Ingestion.Service.Sodir
             PublishFields(producer, topic, field, counters);
             PublishLicences(producer, topic, licence, counters);
             PublishWellboreFormationTops(producer, topic, formationTop, counters);
+            PublishLicencePolygons(producer, topic, licencePolygon, counters);
+            PublishFieldPolygons(producer, topic, fieldPolygon, counters);
 
             producer.Flush(TimeSpan.FromSeconds(30));
 
             _logger.LogInformation(
                 "SODIR опубликовано в {Topic}: стволов {Wellbores}, помесячной добычи {Monthly}, описаний {Descriptions}, " +
-                "месторождений {Fields}, лицензий {Licences}, горизонтов {FormationTops}",
+                "месторождений {Fields}, лицензий {Licences}, горизонтов {FormationTops}, " +
+                "полигонов лицензий {LicencePolygons}, контуров месторождений {FieldPolygons}",
                 topic,
                 counters.Wellbores,
                 counters.Monthly,
                 counters.Descriptions,
                 counters.Fields,
                 counters.Licences,
-                counters.FormationTops);
+                counters.FormationTops,
+                counters.LicencePolygons,
+                counters.FieldPolygons);
 
             return Task.CompletedTask;
         }
@@ -216,6 +223,56 @@ namespace GeoPulse.Ingestion.Service.Sodir
             _logger.LogInformation("SODIR горизонты стволов: опубликовано {Count}", count);
         }
 
+        private void PublishLicencePolygons(
+            IProducer<string, string> producer,
+            string topic,
+            string? path,
+            Counters counters)
+        {
+            if (path is null)
+            {
+                return;
+            }
+
+            var table = CsvTable.Load(path);
+            var count = 0;
+            foreach (var licence in SodirParsers.ParseLicencePolygons(
+                table, warning => _logger.LogWarning("{Warning}", warning)))
+            {
+                Publish(producer, topic, licence.NpdidLicence.ToString(CultureInfo.InvariantCulture),
+                    new SodirLicencePolygonEvent { Data = licence });
+                count++;
+            }
+
+            counters.LicencePolygons += count;
+            _logger.LogInformation("SODIR геометрия лицензий: опубликовано {Count}", count);
+        }
+
+        private void PublishFieldPolygons(
+            IProducer<string, string> producer,
+            string topic,
+            string? path,
+            Counters counters)
+        {
+            if (path is null)
+            {
+                return;
+            }
+
+            var table = CsvTable.Load(path);
+            var count = 0;
+            foreach (var field in SodirParsers.ParseFieldPolygons(
+                table, warning => _logger.LogWarning("{Warning}", warning)))
+            {
+                Publish(producer, topic, field.NpdidField.ToString(CultureInfo.InvariantCulture),
+                    new SodirFieldPolygonEvent { Data = field });
+                count++;
+            }
+
+            counters.FieldPolygons += count;
+            _logger.LogInformation("SODIR контуры месторождений: опубликовано {Count}", count);
+        }
+
         private void Publish<T>(IProducer<string, string> producer, string topic, string key, T evt)
         {
             var value = JsonSerializer.Serialize(evt, MessagingJson.Options);
@@ -255,6 +312,8 @@ namespace GeoPulse.Ingestion.Service.Sodir
             public int Fields;
             public int Licences;
             public int FormationTops;
+            public int LicencePolygons;
+            public int FieldPolygons;
         }
     }
 }

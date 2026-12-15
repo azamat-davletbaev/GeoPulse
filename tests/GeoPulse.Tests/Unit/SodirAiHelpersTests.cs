@@ -122,4 +122,57 @@ public sealed class SodirAiHelpersTests
         Assert.Equal(SodirMessageKind.ReportDocument, reportEvent.Kind);
         Assert.Equal("well_summary", reportEvent.ReportDocument!.SourceType);
     }
+
+    [Fact]
+    public void Classifier_RecognizesPolygonEvents()
+    {
+        var licencePolygon = JsonSerializer.Serialize(
+            new SodirLicencePolygonEvent
+            {
+                Data = new SodirLicencePolygonData
+                {
+                    NpdidLicence = 20756,
+                    Name = "001",
+                    Status = "ACTIVE",
+                    GeometryGeoJson = "{\"type\":\"Polygon\",\"coordinates\":[]}"
+                }
+            },
+            MessagingJson.Options);
+        var fieldPolygon = JsonSerializer.Serialize(
+            new SodirFieldPolygonEvent
+            {
+                Data = new SodirFieldPolygonData
+                {
+                    NpdidField = 43437,
+                    FieldName = "ALBUSKJELL",
+                    CurrentActivityStatus = "Producing",
+                    GeometryGeoJson = "{\"type\":\"MultiPolygon\",\"coordinates\":[]}"
+                }
+            },
+            MessagingJson.Options);
+
+        var licenceEvent = SodirEventClassifier.Classify(licencePolygon);
+        var fieldEvent = SodirEventClassifier.Classify(fieldPolygon);
+
+        Assert.Equal(SodirMessageKind.LicencePolygon, licenceEvent.Kind);
+        Assert.Equal(20756, licenceEvent.LicencePolygon!.NpdidLicence);
+        Assert.Equal(SodirMessageKind.FieldPolygon, fieldEvent.Kind);
+        Assert.Equal(43437, fieldEvent.FieldPolygon!.NpdidField);
+    }
+
+    [Fact]
+    public void Classifier_RoutesUnparseablePolygonEventsToDlq()
+    {
+        const string badLicence =
+            "{\"eventType\":\"sodir.licence.polygon\",\"schemaVersion\":1,\"data\":{\"npdidLicence\":\"oops\"}}";
+        const string badField =
+            "{\"eventType\":\"sodir.field.polygon\",\"schemaVersion\":1,\"data\":{\"npdidField\":\"oops\"}}";
+
+        Assert.Equal(
+            DlqReasons.UnparseableSodirLicencePolygon,
+            SodirEventClassifier.Classify(badLicence).Error);
+        Assert.Equal(
+            DlqReasons.UnparseableSodirFieldPolygon,
+            SodirEventClassifier.Classify(badField).Error);
+    }
 }

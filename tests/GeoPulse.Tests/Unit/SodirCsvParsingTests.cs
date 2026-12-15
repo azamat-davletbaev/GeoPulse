@@ -191,4 +191,66 @@ public sealed class SodirCsvParsingTests
         Assert.Equal(new DateOnly(2026, 2, 20), first.WellboreUpdatedDate);
         Assert.Equal("SHETLAND GP", tops[1].ParentUnitName);
     }
+
+    [Fact]
+    public void ParseLicencePolygons_FiltersActiveAndMergesBlocks()
+    {
+        var csv =
+            "prlNpdidLicence,prlName,prlStatus,prlAreaGeometryWKT\n" +
+            "20756,001,ACTIVE,\"POLYGON ((2.45 59.16, 2.50 59.16, 2.50 59.20, 2.45 59.20, 2.45 59.16))\"\n" +
+            "20757,091 F,INACTIVE,\"POLYGON ((2.45 59.16, 2.50 59.16, 2.50 59.20, 2.45 59.20, 2.45 59.16))\"\n" +
+            "20756,001,ACTIVE,\"POLYGON ((3.00 60.00, 3.10 60.00, 3.10 60.10, 3.00 60.10, 3.00 60.00))\"\n";
+
+        var table = LoadFromString(csv);
+        var polygons = SodirParsers.ParseLicencePolygons(table).ToList();
+
+        // INACTIVE-строка отброшена; два активных блока одной лицензии объединены.
+        var licence = Assert.Single(polygons);
+        Assert.Equal(20756, licence.NpdidLicence);
+        Assert.Equal("001", licence.Name);
+        Assert.Equal("ACTIVE", licence.Status);
+
+        using var doc = System.Text.Json.JsonDocument.Parse(licence.GeometryGeoJson);
+        Assert.Equal("MultiPolygon", doc.RootElement.GetProperty("type").GetString());
+        Assert.Equal(2, doc.RootElement.GetProperty("coordinates").GetArrayLength());
+    }
+
+    [Fact]
+    public void ParseLicencePolygons_SkipsInvalidWktAndReportsWarning()
+    {
+        var csv =
+            "prlNpdidLicence,prlName,prlStatus,prlAreaGeometryWKT\n" +
+            "20756,001,ACTIVE,\"POLYGON ((2.45 59.16, 2.50 59.16, 2.50 59.20, 2.45 59.20, 2.45 59.16))\"\n" +
+            "20756,001,ACTIVE,\"POLYGON ((broken\"\n";
+
+        var table = LoadFromString(csv);
+        var warnings = new List<string>();
+        var polygons = SodirParsers.ParseLicencePolygons(table, warnings.Add).ToList();
+
+        var licence = Assert.Single(polygons);
+        Assert.Single(warnings);
+        using var doc = System.Text.Json.JsonDocument.Parse(licence.GeometryGeoJson);
+        Assert.Equal("Polygon", doc.RootElement.GetProperty("type").GetString());
+    }
+
+    [Fact]
+    public void ParseFieldPolygons_MapsMetadataAndGeometry()
+    {
+        var csv =
+            "fldName,fldCurrentActivitySatus,fldNpdidField,fldAreaGeometryWKT\n" +
+            "ALBUSKJELL,Producing,43437,\"MULTIPOLYGON (((2.90 56.65, 2.91 56.65, 2.91 56.66, 2.90 56.66, 2.90 56.65)), " +
+            "((3.00 56.70, 3.01 56.70, 3.01 56.71, 3.00 56.71, 3.00 56.70)))\"\n";
+
+        var table = LoadFromString(csv);
+        var fields = SodirParsers.ParseFieldPolygons(table).ToList();
+
+        var field = Assert.Single(fields);
+        Assert.Equal(43437, field.NpdidField);
+        Assert.Equal("ALBUSKJELL", field.FieldName);
+        Assert.Equal("Producing", field.CurrentActivityStatus);
+
+        using var doc = System.Text.Json.JsonDocument.Parse(field.GeometryGeoJson);
+        Assert.Equal("MultiPolygon", doc.RootElement.GetProperty("type").GetString());
+        Assert.Equal(2, doc.RootElement.GetProperty("coordinates").GetArrayLength());
+    }
 }

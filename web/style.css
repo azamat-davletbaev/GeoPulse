@@ -334,6 +334,8 @@ a:hover {
    маркеров. Снятие класса даёт плавное проявление. Анимируется только
    opacity — transform панелей принадлежит Leaflet (flyTo/zoom). */
 #map .leaflet-overlay-pane,
+#map .leaflet-licences-pane,
+#map .leaflet-fields-pane,
 #map .leaflet-trajectories-pane,
 #map .leaflet-bottomholes-pane,
 #map .leaflet-marker-pane,
@@ -342,11 +344,111 @@ a:hover {
 }
 
 #map.data-pending .leaflet-overlay-pane,
+#map.data-pending .leaflet-licences-pane,
+#map.data-pending .leaflet-fields-pane,
 #map.data-pending .leaflet-trajectories-pane,
 #map.data-pending .leaflet-bottomholes-pane,
 #map.data-pending .leaflet-marker-pane,
 #map.data-pending .leaflet-tooltip-pane {
   opacity: 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Переключатели слоёв SODIR (левый нижний угол карты)                */
+/* ------------------------------------------------------------------ */
+.sodir-layers {
+  position: fixed;
+  left: 16px;
+  bottom: 16px;
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  background: rgba(24, 31, 43, 0.94);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 10px 26px rgba(6, 10, 16, 0.34);
+  font-size: 13px;
+  color: var(--text);
+}
+
+.sodir-layer-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.sodir-layer-label input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.sodir-layer-label span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.sodir-swatch {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  border: 1.5px solid transparent;
+}
+
+.sodir-swatch-licence {
+  border-color: #3b82f6;
+  background: rgba(59, 130, 246, 0.18);
+}
+
+.sodir-swatch-field {
+  border-color: #16a34a;
+  background: rgba(22, 163, 74, 0.2);
+}
+
+/* Содержимое попапа полигонов SODIR (светлый фон Leaflet по умолчанию). */
+.sodir-popup {
+  min-width: 180px;
+  color: #1b2430;
+  font-size: 12px;
+}
+
+.sodir-popup-title {
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+
+.sodir-popup-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.sodir-popup-row {
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+}
+
+.sodir-popup-row dt {
+  color: #5a6675;
+}
+
+.sodir-popup-row dd {
+  margin: 0;
+  text-align: right;
+  word-break: break-word;
+}
+
+.sodir-popup-row a {
+  color: #2563eb;
 }
 
 /* ------------------------------------------------------------------ */

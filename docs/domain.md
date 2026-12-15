@@ -176,6 +176,16 @@ PK (`well_id`, `md`) — на неё опирается `ON CONFLICT (well_id, m
 
 Таблица объединяет `wellbore_development_all.csv` и `wellbore_exploration_all.csv`; координаты хранятся уже в WGS84 (пересчёт ED50 → WGS84 выполнен на этапе импорта через `CoordinateTransform.Ed50DegreesToWgs84`). Натуральный ключ — `npd_well_bore_code`, на него опирается `ON CONFLICT (npd_well_bore_code) DO UPDATE` в `SodirConsumerWorker`. С таблицей `wells` (контур Volve) связей нет — контуры разделены на уровне таблиц и топиков.
 
+### 2.7 `sodir_fields`, `sodir_licences`, `sodir_wellbore_formation_tops` (миграции `20261214084950_AddSodirFieldsLicencesFormationTops`, `20261215113924_AddSodirPolygonGeometry`)
+
+| Таблица | Натуральный ключ | Назначение |
+| --- | --- | --- |
+| `sodir_fields` | `npdid_field` (уникальный) | справочник месторождений (`field.csv`) + контур `geometry_geojson` (`jsonb`) из `map_fields.csv` |
+| `sodir_licences` | `npdid_licence` (уникальный) | справочник лицензий (`licence.csv`) + геометрия активной лицензии `geometry_geojson` (`jsonb`) из `map_licences.csv` |
+| `sodir_wellbore_formation_tops` | композит `(npd_well_bore_code, top_depth, bottom_depth, name)` | литостратиграфические горизонты (`wellbore_formation_top.csv`) |
+
+`geometry_geojson` — nullable `jsonb` **без PostGIS** (экономия RAM на 3 ГБ VPS): хранит готовый GeoJSON `Polygon`/`MultiPolygon` в WGS84. Входные WKT `map_licences.csv`/`map_fields.csv` — ED50 geographic (EPSG:4230, `.prj` = `GCS_European_1950`), пересчёт вершин выполняется `CoordinateTransform.Ed50DegreesToWgs84`, координаты округляются до 7 знаков (`WktGeoJson`). Геометрия пишется отдельными событиями `sodir.licence.polygon` / `sodir.field.polygon` и при upsert обновляет **только** `geometry_geojson` (`ON CONFLICT DO UPDATE SET geometry_geojson = EXCLUDED.geometry_geojson`), поэтому табличные события `sodir.licence` / `sodir.field` её не перезатирают (и наоборот). Активные лицензии отбираются на импорте по `prlStatus == "ACTIVE"` (в текущем экстракте `prlDateValidTo` заполнена всегда), несколько активных блоков одного `prlNpdidLicence` сливаются в `MultiPolygon`.
+
 ## 3. Схема ClickHouse
 
 База — `gp`. Обе таблицы создаются самим сервисом: `ClickHouseSchema` (`src/GeoPulse.ClickHouse/ClickHouseSchema.cs`) содержит DDL базы и таблиц, а `ClickHouseSchema.EnsureAsync` выполняет `CREATE DATABASE IF NOT EXISTS gp` и `CREATE TABLE IF NOT EXISTS` при старте `CHIngest`, поэтому отдельного DDL-файла в репозитории нет.
@@ -339,6 +349,8 @@ ENGINE = ReplacingMergeTree ORDER BY (npd_information_carrier, year, month)
 | Хранилище | Что хранит | Ключ |
 | --- | --- | --- |
 | PostgreSQL `sodir_wellbores` | справочник стволов (development + exploration): имя, оператор, лицензия, поле, статус, TVD/MD, глубина воды, координаты WGS84 | `npd_well_bore_code` (уникальный) |
+| PostgreSQL `sodir_licences` | справочник лицензий (`licence.csv`) + геометрия активных лицензий `geometry_geojson jsonb` (GeoJSON WGS84, `map_licences.csv`) | `npdid_licence` (уникальный) |
+| PostgreSQL `sodir_fields` | справочник месторождений (`field.csv`) + контуры `geometry_geojson jsonb` (GeoJSON WGS84, `map_fields.csv`) | `npdid_field` (уникальный) |
 | ClickHouse `gp.field_production_monthly` | помесячная добыча по information carrier: нефть/NGL/конденсат/OE/вода (млн Sm³), газ (млрд Sm³) | `(npd_information_carrier, year, month)` |
 | Qdrant `geopulse_docs` | чанки описаний месторождений из `field_description.csv` (и будущие PDF/XML-отчёты), вектор 1024d (`bge-m3`) | `source_ref` в payload, PointId = UUID от `source_ref` |
 
@@ -354,4 +366,6 @@ ENGINE = ReplacingMergeTree ORDER BY (npd_information_carrier, year, month)
 | Объёмы | — | `prfPrdOilNetMillSm3`, `prfPrdGasNetBillSm3`, `prfPrdNGLNetMillSm3`, `prfPrdCondensateNetMillSm3`, `prfPrdOeNetMillSm3`, `prfPrdProducedWaterInFieldMillSm3` | — |
 | Текст | — | — | `fldDescriptionHeading`, `fldDescriptionText` |
 
-Последняя сверка с кодом: 2026-12-14
+Геометрии (`map_licences.csv`, `map_fields.csv`): CRS — ED50 geographic (`prlAreaCurrent.prj` / `fldArea.prj`), WKT-колонки `prlAreaGeometryWKT` / `fldAreaGeometryWKT`, ключи `prlNpdidLicence` / `fldNpdidField`. Активность лицензии — `prlStatus == "ACTIVE"`. API отдаёт слои как GeoJSON `FeatureCollection` (WGS84): `GET /api/sodir/licences`, `GET /api/sodir/fields`.
+
+Последняя сверка с кодом: 2026-12-15

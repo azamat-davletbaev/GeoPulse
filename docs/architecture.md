@@ -34,11 +34,11 @@ flowchart LR
     CHI --> DLQ
     CH -->|"production_daily FINAL, агрегация на лету"| API
 
-    SODIR_CSV["data/sodir/*.csv<br/>(wellbore_* / field_* )"] --> SODIR_ING[Ingestion.Service<br/>--source sodir]
-    SODIR_ING -->|"sodir.wellbore, sodir.field.production.monthly,<br/>sodir.field.description"| SK[(Kafka<br/>sodir-ingest)]
+    SODIR_CSV["data/sodir/*.csv<br/>(wellbore_* / field_* / map_* )"] --> SODIR_ING[Ingestion.Service<br/>--source sodir]
+    SODIR_ING -->|"sodir.wellbore, sodir.field.production.monthly,<br/>sodir.field.description, sodir.licence.polygon, sodir.field.polygon"| SK[(Kafka<br/>sodir-ingest)]
     SK --> SCON[SodirConsumerWorker<br/>(в Consumer)]
     SK --> SCHI[SodirCHIngestWorker<br/>(в CHIngest)]
-    SCON -->|"ON CONFLICT DO UPDATE"| SODIR_PG[(PostgreSQL<br/>sodir_wellbores)]
+    SCON -->|"ON CONFLICT DO UPDATE"| SODIR_PG[(PostgreSQL<br/>sodir_wellbores / sodir_fields / sodir_licences)]
     SCHI -->|"ReplacingMergeTree"| SODIR_CH[(ClickHouse<br/>gp.field_production_monthly)]
     SCHI -->|"чанкинг + эмбеддинги 1024d"| QD[(Qdrant<br/>geopulse_docs)]
 
@@ -55,9 +55,9 @@ flowchart LR
 | Сервис | Читает | Пишет | Зачем существует |
 | --- | --- | --- | --- |
 | `GeoPulse.Ingestion.Service` | Volve: Excel `data/Volve_Production_data/Volve production data.xlsx` (лист `Daily Production Data`), текстовые файлы `data/Volve_Well_technical_data/WellWellbore/**/*_ACTUAL`; SODIR: CSV `data/sodir/*.csv` | Kafka: Volve → `production-daily`, SODIR → `sodir-ingest` | Единственное место, где разбираются «сырые» датасеты Volve и SODIR. В БД не пишет вообще: его задача — превратить файлы в события. Контур выбирается флагом `--source` (`volve`, `sodir` или `all`; по умолчанию `volve`), поэтому CI и существующие команды работают без изменений. Запускается одноразово (`profiles: ["init"]` в обоих compose-файлах, `docker compose run --rm ingestion [--source ...]`). |
-| `GeoPulse.Consumer` | Volve: Kafka `production-daily` (группа `geopulse-consumer`), `Kafka:BatchSize` (по умолчанию 500); SODIR: `sodir-ingest` (группа `geopulse-sodir-consumer`, второй hosted service `SodirConsumerWorker`) | PostgreSQL: `wells` (upsert по `npd_well_bore_code`), `daily_production` (`ON CONFLICT (well_id, date) DO NOTHING`), `well_trajectories` (`ON CONFLICT (well_id, md) DO NOTHING`), `well_trajectory_meta` (upsert по `well_id`), `sodir_wellbores` (`ON CONFLICT (npd_well_bore_code) DO UPDATE`); Kafka `production-daily-dlq` / `sodir-ingest-dlq` | «Точечное» хранилище: на старте сам применяет EF Core миграции (`db.Database.MigrateAsync`), затем идемпотентно переносит события в PostgreSQL. |
+| `GeoPulse.Consumer` | Volve: Kafka `production-daily` (группа `geopulse-consumer`), `Kafka:BatchSize` (по умолчанию 500); SODIR: `sodir-ingest` (группа `geopulse-sodir-consumer`, второй hosted service `SodirConsumerWorker`) | PostgreSQL: `wells` (upsert по `npd_well_bore_code`), `daily_production` (`ON CONFLICT (well_id, date) DO NOTHING`), `well_trajectories` (`ON CONFLICT (well_id, md) DO NOTHING`), `well_trajectory_meta` (upsert по `well_id`), `sodir_wellbores` (`ON CONFLICT (npd_well_bore_code) DO UPDATE`), `sodir_fields` / `sodir_licences` (справочники и геометрия `geometry_geojson jsonb`, `ON CONFLICT DO UPDATE`), `sodir_wellbore_formation_tops`; Kafka `production-daily-dlq` / `sodir-ingest-dlq` | «Точечное» хранилище: на старте сам применяет EF Core миграции (`db.Database.MigrateAsync`), затем идемпотентно переносит события в PostgreSQL. |
 | `GeoPulse.CHIngest` | Volve: Kafka `production-daily` (группа `geopulse-chingest`), PostgreSQL `wells` через общий `WellIdCache` (первый запрос читает справочник целиком, промах уточняется точечным `SELECT id`); SODIR: `sodir-ingest` (группа `geopulse-sodir-chingest`, второй hosted service `SodirCHIngestWorker`) | ClickHouse: `gp.wells`, `gp.production_daily`, `gp.field_production_monthly` (движок `ReplacingMergeTree`); Qdrant `geopulse_docs` (чанкинг описаний + эмбеддинги); Kafka `production-daily-dlq` / `sodir-ingest-dlq` | Второй независимый читатель того же топика: складывает сырые суточные события в колоночную БД для аналитики; SODIR-контур пишет помесячную добычу в ClickHouse и индексирует описания месторождений в Qdrant. События `well.trajectory` распознаёт, но в ClickHouse не пишет (геометрия — не таймсерия). Схему создаёт через `ClickHouseSchema.EnsureAsync`. |
-| `GeoPulse.WebAPI` | PostgreSQL: `wells`, `well_locations`, `well_trajectory_meta`, `daily_production`, `well_trajectories`; ClickHouse `gp.production_daily FINAL` (помесячные суммы считаются на лету, `GROUP BY well_id, year, month`) | Ничего (read-only); отдаёт статику `web/` (`UseStaticFiles`) и `/swagger` | Единая точка входа для клиента: REST API + раздача фронтенда. |
+| `GeoPulse.WebAPI` | PostgreSQL: `wells`, `well_locations`, `well_trajectory_meta`, `daily_production`, `well_trajectories`, `sodir_licences` / `sodir_fields` (геометрии `geometry_geojson`); ClickHouse `gp.production_daily FINAL` (помесячные суммы считаются на лету, `GROUP BY well_id, year, month`) | Ничего (read-only); отдаёт статику `web/` (`UseStaticFiles`), `/swagger` и GeoJSON слоёв SODIR (`GET /api/sodir/licences`, `GET /api/sodir/fields`) | Единая точка входа для клиента: REST API + раздача фронтенда. |
 | `postgres` (`postgres:17-alpine`) | — | — | Точечные данные, справочники, уникальные ограничения. |
 | `clickhouse` (`clickhouse/clickhouse-server:24.8`) | — | — | Сырые суточные события; помесячная аналитика агрегируется из них на лету. |
 | `qdrant` (`qdrant/qdrant:latest`, gRPC 6334 / HTTP 6333) | — | — | Векторное хранилище RAG: коллекция `geopulse_docs` (1024 измерения, Cosine). Только внутренняя сеть, порты наружу не публикуются. |
@@ -143,7 +143,7 @@ Kafka здесь решает три конкретные задачи, кото
 | `sodir-ingest` | `Ingestion.Service` (`--source sodir`) | `SodirConsumerWorker` (группа `geopulse-sodir-consumer`), `SodirCHIngestWorker` (группа `geopulse-sodir-chingest`) | те же правила: 1 локально, 3 в проде |
 | `sodir-ingest-dlq` | `SodirConsumerWorker`, `SodirCHIngestWorker` | автоматических читателей нет — разбирается вручную | те же правила автосоздания |
 
-В каждом контуре топик данных один. Volve: все три типа событий (`well.registered`, `well.trajectory`, `production.daily`) идут в **один** топик `production-daily` — так их порядок внутри скважины гарантирован. SODIR: три типа (`sodir.wellbore`, `sodir.field.production.monthly`, `sodir.field.description`) идут в `sodir-ingest`. `deploy.sh` создаёт все четыре топика идемпотентно (`--if-not-exists`).
+В каждом контуре топик данных один. Volve: все три типа событий (`well.registered`, `well.trajectory`, `production.daily`) идут в **один** топик `production-daily` — так их порядок внутри скважины гарантирован. SODIR: типы `sodir.wellbore`, `sodir.field.production.monthly`, `sodir.field.description`, `sodir.field`, `sodir.licence`, `sodir.wellbore.formation.top`, `sodir.licence.polygon`, `sodir.field.polygon` идут в `sodir-ingest`. `deploy.sh` создаёт все четыре топика идемпотентно (`--if-not-exists`).
 
 **Кто создаёт топики данных.** Кроме `deploy.sh`, топики `production-daily` и `sodir-ingest` создают сами консьюмеры при старте (`GeoPulse.Messaging.TopicProvisioner`, вызывается из `Consumer`, `CHIngest`, `SodirConsumerWorker` и `SodirCHIngestWorker`): подписка на отсутствующий топик возвращает `UNKNOWN_TOPIC_OR_PARTITION`, а Kafka с KIP-361 не создаёт топик по запросу метаданных консьюмера — ни `KAFKA_AUTO_CREATE_TOPICS_ENABLE`, ни `allow.auto.create.topics` этого не исправляют. Поэтому порядок запуска «ingestion → консьюмеры» больше не обязателен: при первом старте топик создаётся с числом партиций из `Kafka:TopicPartitions` (по умолчанию 1) и `Kafka:ReplicationFactor` (по умолчанию 1), а если топик уже есть — логируется «уже существует». Топики `production-daily-dlq` и `sodir-ingest-dlq` появляются от продюсера DLQ при первом ошибочном сообщении.
 
@@ -238,6 +238,7 @@ producer.Produce(topic, new Message<string, string> { Key = key, Value = value }
 | `unknown.schemaVersion` | `schemaVersion` не равен поддерживаемому |
 | `missing.data` | `data` отсутствует (`null`) |
 | `unparseable.well.event` / `unparseable.daily.event` / `unparseable.trajectory.event` | JSON валиден, но не соответствует ожидаемой форме события |
+| `unparseable.sodir.licence.polygon` / `unparseable.sodir.field.polygon` (и прочие `unparseable.sodir.*`) | событие SODIR валидно по конверту, но не десериализуется в ожидаемую форму |
 | `unknown.eventType:<значение>` | неизвестный `eventType` (формируется `DlqReasons.UnknownEventTypeFor`) |
 
 Список причин общий для обоих сервисов — одна и та же ситуация помечается одинаково независимо от того, кто её обнаружил.
@@ -275,13 +276,14 @@ data/sodir/*.csv ─▶ GeoPulse.Ingestion.Service --source sodir (one-shot, pro
 
 | Элемент | Роль |
 | --- | --- |
-| `GeoPulse.Ingestion.Service` (`Sodir/`) | парсит `wellbore_development_all.csv`, `wellbore_exploration_all.csv`, `field_production_monthly.csv`, `field_description.csv`; координаты ED50 → WGS84; публикует `sodir.wellbore`, `sodir.field.production.monthly`, `sodir.field.description` в `sodir-ingest`. Запуск: `--source sodir` (или `--source all` вместе с Volve) |
-| `SodirConsumerWorker` | второй hosted service в `GeoPulse.Consumer`; upsert `sodir_wellbores` (`ON CONFLICT (npd_well_bore_code) DO UPDATE`) |
-| `SodirCHIngestWorker` | второй hosted service в `GeoPulse.CHIngest`; пишет `gp.field_production_monthly` (`ReplacingMergeTree`), описания чанкует и индексирует в Qdrant |
+| `GeoPulse.Ingestion.Service` (`Sodir/`) | парсит табличные CSV (`wellbore_*`, `field_production_monthly`, `field_description`, `field`, `licence`, `wellbore_formation_top`) и геометрии (`map_licences.csv`, `map_fields.csv`); координаты ED50 → WGS84; WKT → GeoJSON (`WktGeoJson`), активные лицензии по `prlStatus == ACTIVE` сливаются по `prlNpdidLicence` в `MultiPolygon`; публикует `sodir.wellbore`, `sodir.field.production.monthly`, `sodir.field.description`, `sodir.field`, `sodir.licence`, `sodir.wellbore.formation.top`, `sodir.licence.polygon`, `sodir.field.polygon` в `sodir-ingest`. Запуск: `--source sodir` (или `--source all` вместе с Volve) |
+| `SodirConsumerWorker` | второй hosted service в `GeoPulse.Consumer`; upsert `sodir_wellbores` (`ON CONFLICT (npd_well_bore_code) DO UPDATE`), справочников `sodir_fields` / `sodir_licences` / `sodir_wellbore_formation_tops` и геометрий (`geometry_geojson jsonb` — при конфликте обновляется только геометрия) |
+| `SodirCHIngestWorker` | второй hosted service в `GeoPulse.CHIngest`; пишет `gp.field_production_monthly` (`ReplacingMergeTree`), описания чанкует и индексирует в Qdrant; события геометрий `sodir.*.polygon` только подтверждает |
 | `GeoPulse.AI` | общие AI-абстракции: `IChatClient`, `IEmbeddingGenerator<string, Embedding<float>>` (Microsoft.Extensions.AI, OpenAI-совместимые endpoint'ы), `Qdrant.Client` |
 
 - **Векторное хранилище — Qdrant** (коллекция `geopulse_docs`, 1024 dims — мультиязычная `bge-m3`, payload-индекс на `content`). PointId — детерминированный UUID от `"{fldNpdidField}:{heading}:{chunkIndex}"`, читаемый `source_ref` хранится в payload для идемпотентных upsert.
 - **AI-провайдеры**: локально — Ollama (`qwen3:8b`, `bge-m3`, профиль `local-ai`, ROCm); в проде — DeepSeek (`deepseek-chat`) + настраиваемый OpenAI-совместимый embedding (`AI:Embedding:*`, по умолчанию `bge-m3`, 1024 измерения).
-- **Новые эндпоинты**: `GET /api/documents/search`, `POST /api/documents/ask` (RAG по описаниям месторождений).
+- **Новые эндпоинты**: `GET /api/documents/search`, `POST /api/documents/ask` (RAG по описаниям месторождений); `GET /api/sodir/licences` и `GET /api/sodir/fields` (GeoJSON `FeatureCollection`, WGS84).
+- **Слои SODIR на карте**: `web/` рисует лицензии и контуры месторождений двумя переключаемыми слоями Leaflet (пейны `licences`/`fields` ниже скважин, по умолчанию выключены).
 
-Последняя сверка с кодом: 2026-12-14
+Последняя сверка с кодом: 2026-12-15

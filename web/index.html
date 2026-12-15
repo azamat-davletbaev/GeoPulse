@@ -34,6 +34,19 @@
        вводного полёта — данные проявляются fade-in 400 мс (style.css). -->
   <main id="map" class="data-pending" aria-label="Карта скважин"></main>
 
+  <!-- Переключатели слоёв SODIR (лицензии и контуры месторождений). По умолчанию
+       выключены: карта Volve остаётся чистой, пока пользователь не включит слой. -->
+  <div class="sodir-layers" role="group" aria-label="Слои SODIR">
+    <label class="sodir-layer-label">
+      <input type="checkbox" id="toggle-licences">
+      <span><i class="sodir-swatch sodir-swatch-licence" aria-hidden="true"></i>Лицензии SODIR</span>
+    </label>
+    <label class="sodir-layer-label">
+      <input type="checkbox" id="toggle-fields">
+      <span><i class="sodir-swatch sodir-swatch-field" aria-hidden="true"></i>Месторождения SODIR</span>
+    </label>
+  </div>
+
   <aside id="panel" class="panel" aria-hidden="true" aria-label="Скважина: график и сводка">
     <div class="panel-head">
       <h2 id="panel-title"></h2>

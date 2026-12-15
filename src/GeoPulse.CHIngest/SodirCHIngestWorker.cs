@@ -170,9 +170,11 @@ namespace GeoPulse.CHIngest
                 case SodirMessageKind.Field:
                 case SodirMessageKind.Licence:
                 case SodirMessageKind.WellboreFormationTop:
+                case SodirMessageKind.LicencePolygon:
+                case SodirMessageKind.FieldPolygon:
                     {
-                        // Справочники (стволы/месторождения/лицензии/горизонты) пишет SodirConsumer
-                        // в PostgreSQL — здесь только подтверждаем.
+                        // Справочники (стволы/месторождения/лицензии/горизонты) и их геометрии
+                        // пишет SodirConsumer в PostgreSQL — здесь только подтверждаем.
                         await FlushAsync(session, cancellationToken);
                         session.Consumer.Commit(result);
                         break;

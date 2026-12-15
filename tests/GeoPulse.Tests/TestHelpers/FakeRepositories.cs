@@ -94,3 +94,26 @@ internal sealed class FakeDatabaseHealthProbe : IDatabaseHealthProbe
     public Task<bool> CanConnectAsync(CancellationToken cancellationToken = default) =>
         Task.FromResult(_available);
 }
+
+/// <summary>In-memory подмена ISodirPolygonRepository для контрактных тестов /api/sodir.</summary>
+internal sealed class FakeSodirPolygonRepository : ISodirPolygonRepository
+{
+    private readonly IReadOnlyList<SodirLicenceGeometry> _licences;
+    private readonly IReadOnlyList<SodirFieldGeometry> _fields;
+
+    public FakeSodirPolygonRepository(
+        IEnumerable<SodirLicenceGeometry>? licences = null,
+        IEnumerable<SodirFieldGeometry>? fields = null)
+    {
+        _licences = licences?.ToList() ?? new List<SodirLicenceGeometry>();
+        _fields = fields?.ToList() ?? new List<SodirFieldGeometry>();
+    }
+
+    public Task<IReadOnlyList<SodirLicenceGeometry>> GetLicencePolygonsAsync(
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(_licences);
+
+    public Task<IReadOnlyList<SodirFieldGeometry>> GetFieldPolygonsAsync(
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(_fields);
+}

@@ -153,6 +153,22 @@ namespace GeoPulse.Consumer
                                 break;
                             }
 
+                        case SodirMessageKind.LicencePolygon:
+                            {
+                                await UpsertLicencePolygonAsync(db, classification.LicencePolygon!);
+                                counters.LicencePolygons++;
+                                consumer.Commit(result);
+                                break;
+                            }
+
+                        case SodirMessageKind.FieldPolygon:
+                            {
+                                await UpsertFieldPolygonAsync(db, classification.FieldPolygon!);
+                                counters.FieldPolygons++;
+                                consumer.Commit(result);
+                                break;
+                            }
+
                         case SodirMessageKind.FieldProductionMonthly:
                         case SodirMessageKind.FieldDescription:
                         case SodirMessageKind.ReportDocument:
@@ -187,8 +203,8 @@ namespace GeoPulse.Consumer
                 _dlq.Flush(TimeSpan.FromSeconds(10));
 
                 _logger.LogInformation(
-                    "SodirConsumer завершён: получено {Received}, стволов {Wellbores}, месторождений {Fields}, лицензий {Licences}, горизонтов {FormationTops}, в DLQ {Dlq}",
-                    counters.Received, counters.Wellbores, counters.Fields, counters.Licences, counters.FormationTops, counters.ToDlq);
+                    "SodirConsumer завершён: получено {Received}, стволов {Wellbores}, месторождений {Fields}, лицензий {Licences}, горизонтов {FormationTops}, геометрий лицензий {LicencePolygons}, контуров {FieldPolygons}, в DLQ {Dlq}",
+                    counters.Received, counters.Wellbores, counters.Fields, counters.Licences, counters.FormationTops, counters.LicencePolygons, counters.FieldPolygons, counters.ToDlq);
             }
         }
 
@@ -350,6 +366,42 @@ namespace GeoPulse.Consumer
                 Date("@p19", licence.DateSyncNpd));
         }
 
+        /// <summary>
+        /// Апсерт геометрии лицензии. При конфликте обновляется только geometry_geojson —
+        /// табличные поля (из sodir.licence) не перезатираются; name/status в INSERT
+        /// заполняются из события геометрии, чтобы удовлетворить NOT NULL при первом вставлении.
+        /// </summary>
+        private static async Task UpsertLicencePolygonAsync(CoreDbContext db, SodirLicencePolygonData licence)
+        {
+            const string sql =
+                "INSERT INTO sodir_licences (npdid_licence, name, status, geometry_geojson) VALUES (@p0,@p1,@p2,@p3) " +
+                "ON CONFLICT (npdid_licence) DO UPDATE SET geometry_geojson = EXCLUDED.geometry_geojson";
+
+            await db.Database.ExecuteSqlRawAsync(sql,
+                new NpgsqlParameter("@p0", NpgsqlDbType.Integer) { Value = licence.NpdidLicence },
+                Text("@p1", licence.Name),
+                Text("@p2", licence.Status),
+                Jsonb("@p3", licence.GeometryGeoJson));
+        }
+
+        /// <summary>
+        /// Апсерт контура месторождения. При конфликте обновляется только geometry_geojson —
+        /// табличные поля (из sodir.field) не перезатираются.
+        /// </summary>
+        private static async Task UpsertFieldPolygonAsync(CoreDbContext db, SodirFieldPolygonData field)
+        {
+            const string sql =
+                "INSERT INTO sodir_fields (npdid_field, field_name, current_activity_status, geometry_geojson) " +
+                "VALUES (@p0,@p1,@p2,@p3) " +
+                "ON CONFLICT (npdid_field) DO UPDATE SET geometry_geojson = EXCLUDED.geometry_geojson";
+
+            await db.Database.ExecuteSqlRawAsync(sql,
+                new NpgsqlParameter("@p0", NpgsqlDbType.Integer) { Value = field.NpdidField },
+                Text("@p1", field.FieldName),
+                Text("@p2", field.CurrentActivityStatus),
+                Jsonb("@p3", field.GeometryGeoJson));
+        }
+
         /// <summary>Апсерт горизонта по композитному ключу (ствол, кровля, подошва, имя).</summary>
         private static async Task UpsertFormationTopAsync(CoreDbContext db, SodirWellboreFormationTopData top)
         {
@@ -389,6 +441,9 @@ namespace GeoPulse.Consumer
         private static NpgsqlParameter Int(string name, int? value) =>
             new(name, NpgsqlDbType.Integer) { Value = (object?)value ?? DBNull.Value };
 
+        private static NpgsqlParameter Jsonb(string name, string? value) =>
+            new(name, NpgsqlDbType.Jsonb) { Value = (object?)value ?? DBNull.Value };
+
         private sealed class Counters
         {
             public long Received;
@@ -396,6 +451,8 @@ namespace GeoPulse.Consumer
             public long Fields;
             public long Licences;
             public long FormationTops;
+            public long LicencePolygons;
+            public long FieldPolygons;
             public long ToDlq;
         }
     }

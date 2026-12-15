@@ -153,6 +153,10 @@ namespace GeoPulse.Infrastructure.Migrations
                         .HasColumnType("character varying(200)")
                         .HasColumnName("field_name");
 
+                    b.Property<string>("GeometryGeoJson")
+                        .HasColumnType("jsonb")
+                        .HasColumnName("geometry_geojson");
+
                     b.Property<string>("HcType")
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)")
@@ -249,6 +253,10 @@ namespace GeoPulse.Infrastructure.Migrations
                         .HasMaxLength(300)
                         .HasColumnType("character varying(300)")
                         .HasColumnName("fact_page_url");
+
+                    b.Property<string>("GeometryGeoJson")
+                        .HasColumnType("jsonb")
+                        .HasColumnName("geometry_geojson");
 
                     b.Property<string>("LicensingActivityName")
                         .HasMaxLength(100)

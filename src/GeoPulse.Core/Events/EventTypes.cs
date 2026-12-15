@@ -30,6 +30,12 @@ namespace GeoPulse.Core.Events
         /// <summary>Литостратиграфический вскрытый горизонт ствола SODIR (sodir.wellbore.formation.top).</summary>
         public const string SodirWellboreFormationTop = "sodir.wellbore.formation.top";
 
+        /// <summary>Геометрия лицензии SODIR (sodir.licence.polygon): map_licences.csv, WGS84 GeoJSON.</summary>
+        public const string SodirLicencePolygon = "sodir.licence.polygon";
+
+        /// <summary>Геометрия месторождения SODIR (sodir.field.polygon): map_fields.csv, WGS84 GeoJSON.</summary>
+        public const string SodirFieldPolygon = "sodir.field.polygon";
+
         /// <summary>Фрагмент (чанк) текстового отчёта Volve для RAG (report.document).</summary>
         public const string ReportDocument = "report.document";
 
