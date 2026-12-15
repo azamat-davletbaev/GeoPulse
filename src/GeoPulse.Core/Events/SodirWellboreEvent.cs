@@ -76,6 +76,12 @@ namespace GeoPulse.Core.Events
         /// <summary>Исходный геодезический датум (wlbGeodeticDatum, как правило ED50).</summary>
         public string? GeodeticDatum { get; set; }
 
+        /// <summary>Широта ED50 в десятичных градусах (wlbNsDecDeg) — сырое значение из CSV.</summary>
+        public double? NsDecDeg { get; set; }
+
+        /// <summary>Долгота ED50 в десятичных градусах (wlbEwDecDeg) — сырое значение из CSV.</summary>
+        public double? EwDecDeg { get; set; }
+
         /// <summary>Широта WGS84 (пересчитана из wlbNsDecDeg / ED50).</summary>
         public double? Latitude { get; set; }
 

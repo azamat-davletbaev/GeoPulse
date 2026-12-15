@@ -53,6 +53,10 @@ namespace GeoPulse.Infrastructure.Repositories
                 .AsNoTracking()
                 .Include(well => well.WellLocation)
                 .Include(well => well.WellTrajectoryMeta)
+                // Изоляция Volve: в well_locations теперь лежат и строки SODIR (well_id = null);
+                // берём только устья контура Volve, чтобы не задвоить скважины.
+                .Where(well => well.WellLocation == null
+                    || well.WellLocation.SourceSystem == WellLocationSourceSystems.Volve)
                 .OrderBy(well => well.NpdWellBoreCode)
                 .ToListAsync(cancellationToken);
 

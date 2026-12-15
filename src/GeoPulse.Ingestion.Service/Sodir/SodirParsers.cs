@@ -53,6 +53,8 @@ namespace GeoPulse.Ingestion.Service.Sodir
                     FinalVerticalDepth = CsvValue.ToDouble(table.Get(row, "wlbFinalVerticalDepth")),
                     TotalDepth = CsvValue.ToDouble(table.Get(row, "wlbTotalDepth")),
                     GeodeticDatum = CsvValue.ToText(table.Get(row, "wlbGeodeticDatum")),
+                    NsDecDeg = latitude,
+                    EwDecDeg = longitude,
                     Latitude = wgsLat,
                     Longitude = wgsLon,
                     MainArea = CsvValue.ToText(table.Get(row, "wlbMainArea")),

@@ -117,3 +117,24 @@ internal sealed class FakeSodirPolygonRepository : ISodirPolygonRepository
         CancellationToken cancellationToken = default) =>
         Task.FromResult(_fields);
 }
+
+/// <summary>In-memory подмена ISodirWellboreLocationRepository для контрактных тестов /api/sodir/wellbores.</summary>
+internal sealed class FakeSodirWellboreLocationRepository : ISodirWellboreLocationRepository
+{
+    private readonly IReadOnlyList<SodirWellboreLocation> _wellbores;
+
+    public FakeSodirWellboreLocationRepository(IEnumerable<SodirWellboreLocation>? wellbores = null)
+    {
+        _wellbores = wellbores?.ToList() ?? new List<SodirWellboreLocation>();
+    }
+
+    public Task<IReadOnlyList<SodirWellboreLocation>> GetWellboresAsync(
+        string? fieldName,
+        CancellationToken cancellationToken = default)
+    {
+        IReadOnlyList<SodirWellboreLocation> result = string.IsNullOrWhiteSpace(fieldName)
+            ? _wellbores
+            : _wellbores.Where(item => item.FieldName == fieldName).ToList();
+        return Task.FromResult(result);
+    }
+}

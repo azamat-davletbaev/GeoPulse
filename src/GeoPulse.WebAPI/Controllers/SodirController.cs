@@ -16,11 +16,13 @@ namespace GeoPulse.WebAPI.Controllers
     public class SodirController : ControllerBase
     {
         private readonly ISodirPolygonRepository _polygons;
+        private readonly ISodirWellboreLocationRepository _wellbores;
 
         /// <summary>Конструктор.</summary>
-        public SodirController(ISodirPolygonRepository polygons)
+        public SodirController(ISodirPolygonRepository polygons, ISodirWellboreLocationRepository wellbores)
         {
             _polygons = polygons;
+            _wellbores = wellbores;
         }
 
         /// <summary>GeoJSON FeatureCollection активных лицензий SODIR.</summary>
@@ -80,6 +82,41 @@ namespace GeoPulse.WebAPI.Controllers
                 {
                     features.Add(feature);
                 }
+            }
+
+            return Ok(new JsonObject { ["type"] = "FeatureCollection", ["features"] = features });
+        }
+
+        /// <summary>GeoJSON FeatureCollection устьев стволов SODIR (точки WGS84).</summary>
+        /// <param name="fieldName">Фильтр по имени месторождения; пусто — все стволы SODIR.</param>
+        /// <param name="cancellationToken">Токен отмены.</param>
+        [HttpGet("wellbores")]
+        [ProducesResponseType(typeof(JsonObject), StatusCodes.Status200OK)]
+        public async Task<IActionResult> GetWellbores(
+            [FromQuery] string? fieldName,
+            CancellationToken cancellationToken)
+        {
+            var wellbores = await _wellbores.GetWellboresAsync(fieldName, cancellationToken);
+            var features = new JsonArray();
+
+            foreach (var wellbore in wellbores)
+            {
+                features.Add(new JsonObject
+                {
+                    ["type"] = "Feature",
+                    ["geometry"] = new JsonObject
+                    {
+                        ["type"] = "Point",
+                        ["coordinates"] = new JsonArray(wellbore.Longitude, wellbore.Latitude)
+                    },
+                    ["properties"] = new JsonObject
+                    {
+                        ["npdidWellbore"] = wellbore.NpdidWellbore,
+                        ["wellboreName"] = wellbore.WellboreName,
+                        ["fieldName"] = wellbore.FieldName,
+                        ["purpose"] = wellbore.Purpose
+                    }
+                });
             }
 
             return Ok(new JsonObject { ["type"] = "FeatureCollection", ["features"] = features });

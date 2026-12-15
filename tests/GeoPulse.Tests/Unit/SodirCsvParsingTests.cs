@@ -64,6 +64,10 @@ public sealed class SodirCsvParsingTests
         Assert.Equal(3163.0, wellbore.FinalVerticalDepth);
         Assert.Equal("ED50", wellbore.GeodeticDatum);
 
+        // Сырые ED50-координаты из CSV пробрасываются на событие для консьюмера.
+        Assert.Equal(56.931961, wellbore.NsDecDeg);
+        Assert.Equal(2.671294, wellbore.EwDecDeg);
+
         // ED50 → WGS84: координата должна быть близкой, но не идентичной исходной.
         Assert.NotNull(wellbore.Latitude);
         Assert.NotNull(wellbore.Longitude);

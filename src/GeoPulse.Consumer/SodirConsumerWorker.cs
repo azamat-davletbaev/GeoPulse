@@ -1,5 +1,7 @@
+using System.Globalization;
 using Confluent.Kafka;
 using GeoPulse.Core.Events;
+using GeoPulse.Core.Models;
 using GeoPulse.Infrastructure;
 using GeoPulse.Messaging;
 using Microsoft.EntityFrameworkCore;
@@ -124,6 +126,7 @@ namespace GeoPulse.Consumer
                         case SodirMessageKind.Wellbore:
                             {
                                 await UpsertWellboreAsync(db, classification.Wellbore!);
+                                await UpsertWellLocationAsync(db, classification.Wellbore!);
                                 counters.Wellbores++;
                                 consumer.Commit(result);
                                 break;
@@ -282,6 +285,40 @@ namespace GeoPulse.Consumer
                 Double("@p21", wellbore.Longitude),
                 Text("@p22", wellbore.MainArea),
                 Text("@p23", wellbore.DrillingFacility));
+        }
+
+        /// <summary>
+        /// Апсерт устья ствола SODIR в объединённую таблицу well_locations (source_system = 'sodir').
+        /// Координаты ED50 → WGS84 округляются до 7 знаков; при пустых или невалидных координатах
+        /// запись пропускается без ошибки и без DLQ.
+        /// </summary>
+        private static async Task UpsertWellLocationAsync(CoreDbContext db, SodirWellboreData wellbore)
+        {
+            if (!SodirWellLocation.TryConvertToWgs84(
+                wellbore.NsDecDeg, wellbore.EwDecDeg, out var latitude, out var longitude))
+            {
+                return;
+            }
+
+            const string sql =
+                "INSERT INTO well_locations (" +
+                "source_system, external_id, well_name, field_name, well_purpose, latitude, longitude, source) " +
+                "VALUES (@p0,@p1,@p2,@p3,@p4,@p5,@p6,@p7) " +
+                "ON CONFLICT (source_system, external_id) WHERE external_id IS NOT NULL DO UPDATE SET " +
+                "well_name = EXCLUDED.well_name, field_name = EXCLUDED.field_name, well_purpose = EXCLUDED.well_purpose, " +
+                "latitude = EXCLUDED.latitude, longitude = EXCLUDED.longitude, source = EXCLUDED.source";
+
+            var wellName = string.IsNullOrWhiteSpace(wellbore.WellboreName) ? null : wellbore.WellboreName;
+
+            await db.Database.ExecuteSqlRawAsync(sql,
+                Text("@p0", WellLocationSourceSystems.Sodir),
+                Text("@p1", wellbore.NpdidWellbore.ToString(CultureInfo.InvariantCulture)),
+                Text("@p2", wellName),
+                Text("@p3", wellbore.Field),
+                Text("@p4", wellbore.Purpose ?? wellbore.WellType),
+                Double("@p5", latitude),
+                Double("@p6", longitude),
+                Text("@p7", "sodir.wellbore (ED50 -> WGS84)"));
         }
 
         /// <summary>Апсерт месторождения по уникальному ключу npdid_field.</summary>

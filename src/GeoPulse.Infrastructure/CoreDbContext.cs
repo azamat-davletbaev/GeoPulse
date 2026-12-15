@@ -1,3 +1,4 @@
+using GeoPulse.Core.Models;
 using GeoPulse.Infrastructure.Entities;
 using Microsoft.EntityFrameworkCore;
 
@@ -70,10 +71,25 @@ namespace GeoPulse.Infrastructure
             modelBuilder.Entity<WellLocationEntity>(builder =>
             {
                 builder.ToTable("well_locations");
-                builder.HasKey(location => location.WellId);
+                builder.HasKey(location => location.Id);
+                builder.Property(location => location.SourceSystem)
+                    .HasMaxLength(32)
+                    .IsRequired()
+                    .HasDefaultValue(WellLocationSourceSystems.Volve);
+                builder.Property(location => location.ExternalId).HasMaxLength(64);
+                builder.Property(location => location.WellName).HasMaxLength(128);
+                builder.Property(location => location.FieldName).HasMaxLength(128);
+                builder.Property(location => location.WellPurpose).HasMaxLength(64);
                 builder.Property(location => location.Latitude).IsRequired();
                 builder.Property(location => location.Longitude).IsRequired();
                 builder.Property(location => location.Source).HasColumnType("text").IsRequired();
+                // Уникальность well_id сохраняет ON CONFLICT (well_id) для Volve (сид/консьюмер):
+                // PostgreSQL считает NULL-значения различными, поэтому строки SODIR не конфликтуют.
+                builder.HasIndex(location => location.WellId).IsUnique();
+                // Частичный уникальный индекс для идемпотентных апсертов SODIR.
+                builder.HasIndex(location => new { location.SourceSystem, location.ExternalId })
+                    .IsUnique()
+                    .HasFilter("external_id IS NOT NULL");
                 builder.HasOne(location => location.Well)
                     .WithOne(well => well.WellLocation)
                     .HasForeignKey<WellLocationEntity>(location => location.WellId)

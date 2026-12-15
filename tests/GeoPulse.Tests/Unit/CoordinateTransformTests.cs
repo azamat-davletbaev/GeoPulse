@@ -28,4 +28,17 @@ public sealed class CoordinateTransformTests
         Assert.Equal(expectedLat, lat, 5);
         Assert.Equal(expectedLon, lon, 5);
     }
+
+    [Theory]
+    [InlineData(56.931961, 2.671294, 56.9313024885, 2.6698098209)] // SODIR 1/3-A-1 H
+    [InlineData(60.0, 3.0, 59.9994606606, 2.9983624030)]
+    [InlineData(58.5, 1.9, 58.4993876437, 1.8984152566)]
+    public void Ed50DegreesToWgs84_MatchesReference(
+        double ed50Lat, double ed50Lon, double expectedLat, double expectedLon)
+    {
+        var (lat, lon) = CoordinateTransform.Ed50DegreesToWgs84(ed50Lat, ed50Lon);
+
+        Assert.Equal(expectedLat, lat, 6);
+        Assert.Equal(expectedLon, lon, 6);
+    }
 }

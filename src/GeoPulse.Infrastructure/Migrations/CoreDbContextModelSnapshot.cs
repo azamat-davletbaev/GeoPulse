@@ -557,9 +557,22 @@ namespace GeoPulse.Infrastructure.Migrations
 
             modelBuilder.Entity("GeoPulse.Infrastructure.Entities.WellLocationEntity", b =>
                 {
-                    b.Property<int>("WellId")
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
                         .HasColumnType("integer")
-                        .HasColumnName("well_id");
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("ExternalId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("external_id");
+
+                    b.Property<string>("FieldName")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("field_name");
 
                     b.Property<double>("Latitude")
                         .HasColumnType("double precision")
@@ -574,7 +587,36 @@ namespace GeoPulse.Infrastructure.Migrations
                         .HasColumnType("text")
                         .HasColumnName("source");
 
-                    b.HasKey("WellId");
+                    b.Property<string>("SourceSystem")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasDefaultValue("volve")
+                        .HasColumnName("source_system");
+
+                    b.Property<int?>("WellId")
+                        .HasColumnType("integer")
+                        .HasColumnName("well_id");
+
+                    b.Property<string>("WellName")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("well_name");
+
+                    b.Property<string>("WellPurpose")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("well_purpose");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("WellId")
+                        .IsUnique();
+
+                    b.HasIndex("SourceSystem", "ExternalId")
+                        .IsUnique()
+                        .HasFilter("external_id IS NOT NULL");
 
                     b.ToTable("well_locations", (string)null);
                 });
@@ -651,7 +693,6 @@ namespace GeoPulse.Infrastructure.Migrations
                         .WithOne("WellLocation")
                         .HasForeignKey("GeoPulse.Infrastructure.Entities.WellLocationEntity", "WellId")
                         .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired()
                         .HasConstraintName("fk_well_locations_wells");
 
                     b.Navigation("Well");

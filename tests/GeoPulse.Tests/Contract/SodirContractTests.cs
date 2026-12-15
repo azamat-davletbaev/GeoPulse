@@ -30,7 +30,10 @@ public sealed class SodirContractTests
         };
 
         var (app, client) = await ApiTestHost.StartAsync(services =>
-            services.AddSingleton<ISodirPolygonRepository>(new FakeSodirPolygonRepository(licences: licences)));
+        {
+            services.AddSingleton<ISodirPolygonRepository>(new FakeSodirPolygonRepository(licences: licences));
+            services.AddSingleton<ISodirWellboreLocationRepository>(new FakeSodirWellboreLocationRepository());
+        });
 
         try
         {
@@ -78,7 +81,10 @@ public sealed class SodirContractTests
         };
 
         var (app, client) = await ApiTestHost.StartAsync(services =>
-            services.AddSingleton<ISodirPolygonRepository>(new FakeSodirPolygonRepository(fields: fields)));
+        {
+            services.AddSingleton<ISodirPolygonRepository>(new FakeSodirPolygonRepository(fields: fields));
+            services.AddSingleton<ISodirWellboreLocationRepository>(new FakeSodirWellboreLocationRepository());
+        });
 
         try
         {
@@ -117,7 +123,10 @@ public sealed class SodirContractTests
         };
 
         var (app, client) = await ApiTestHost.StartAsync(services =>
-            services.AddSingleton<ISodirPolygonRepository>(new FakeSodirPolygonRepository(licences: licences)));
+        {
+            services.AddSingleton<ISodirPolygonRepository>(new FakeSodirPolygonRepository(licences: licences));
+            services.AddSingleton<ISodirWellboreLocationRepository>(new FakeSodirWellboreLocationRepository());
+        });
 
         try
         {
@@ -129,6 +138,112 @@ public sealed class SodirContractTests
             var features = doc.RootElement.GetProperty("features").EnumerateArray().ToList();
             var feature = Assert.Single(features);
             Assert.Equal(1, feature.GetProperty("id").GetInt32());
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task GetWellbores_ReturnsFeatureCollection_WithPointGeometryAndProperties()
+    {
+        var wellbores = new[]
+        {
+            new SodirWellboreLocation
+            {
+                NpdidWellbore = "6612",
+                WellboreName = "1/3-A-1 H",
+                FieldName = "OSELVAR",
+                Purpose = "PRODUCTION",
+                Latitude = 56.9313025,
+                Longitude = 2.6698098
+            }
+        };
+
+        var (app, client) = await ApiTestHost.StartAsync(services =>
+        {
+            services.AddSingleton<ISodirPolygonRepository>(new FakeSodirPolygonRepository());
+            services.AddSingleton<ISodirWellboreLocationRepository>(
+                new FakeSodirWellboreLocationRepository(wellbores));
+        });
+
+        try
+        {
+            var response = await client.GetAsync("/api/sodir/wellbores");
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+            var body = await response.Content.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+            Assert.Equal("FeatureCollection", root.GetProperty("type").GetString());
+
+            var feature = Assert.Single(root.GetProperty("features").EnumerateArray());
+            Assert.Equal("Feature", feature.GetProperty("type").GetString());
+
+            var geometry = feature.GetProperty("geometry");
+            Assert.Equal("Point", geometry.GetProperty("type").GetString());
+            var coordinates = geometry.GetProperty("coordinates")
+                .EnumerateArray()
+                .Select(value => value.GetDouble())
+                .ToArray();
+            Assert.Equal(2, coordinates.Length);
+            Assert.Equal(2.6698098, coordinates[0], 7); // сначала долгота
+            Assert.Equal(56.9313025, coordinates[1], 7); // затем широта
+
+            var props = feature.GetProperty("properties");
+            Assert.Equal("6612", props.GetProperty("npdidWellbore").GetString());
+            Assert.Equal("1/3-A-1 H", props.GetProperty("wellboreName").GetString());
+            Assert.Equal("OSELVAR", props.GetProperty("fieldName").GetString());
+            Assert.Equal("PRODUCTION", props.GetProperty("purpose").GetString());
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task GetWellbores_FiltersByFieldName()
+    {
+        var wellbores = new[]
+        {
+            new SodirWellboreLocation
+            {
+                NpdidWellbore = "1",
+                WellboreName = "1/6-1",
+                FieldName = "ALBUSKJELL",
+                Purpose = "WILDCAT",
+                Latitude = 56.6,
+                Longitude = 2.9
+            },
+            new SodirWellboreLocation
+            {
+                NpdidWellbore = "2",
+                WellboreName = "2/1-1",
+                FieldName = "OSELVAR",
+                Purpose = "APPRAISAL",
+                Latitude = 56.9,
+                Longitude = 2.6
+            }
+        };
+
+        var (app, client) = await ApiTestHost.StartAsync(services =>
+        {
+            services.AddSingleton<ISodirPolygonRepository>(new FakeSodirPolygonRepository());
+            services.AddSingleton<ISodirWellboreLocationRepository>(
+                new FakeSodirWellboreLocationRepository(wellbores));
+        });
+
+        try
+        {
+            var response = await client.GetAsync("/api/sodir/wellbores?fieldName=OSELVAR");
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+            var body = await response.Content.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(body);
+            var feature = Assert.Single(doc.RootElement.GetProperty("features").EnumerateArray());
+            Assert.Equal("2", feature.GetProperty("properties").GetProperty("npdidWellbore").GetString());
         }
         finally
         {

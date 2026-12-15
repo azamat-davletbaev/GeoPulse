@@ -20,6 +20,7 @@ namespace GeoPulse.Infrastructure
             services.AddScoped<IDailyProductionRepository, DailyProductionRepository>();
             services.AddScoped<IWellTrajectoryRepository, WellTrajectoryRepository>();
             services.AddScoped<ISodirPolygonRepository, SodirPolygonRepository>();
+            services.AddScoped<ISodirWellboreLocationRepository, SodirWellboreLocationRepository>();
 
             services.AddGeoPulseWellIdResolver(connectionString);
 
