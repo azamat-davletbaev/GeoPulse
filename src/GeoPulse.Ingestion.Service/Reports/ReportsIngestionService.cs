@@ -17,6 +17,9 @@ namespace GeoPulse.Ingestion.Service.Reports
     /// </summary>
     public sealed class ReportsIngestionService
     {
+        private const string SystemDocSourceType = "system_doc";
+        private const string SystemDocFieldName = "GeoPulse";
+
         private readonly IConfiguration _configuration;
         private readonly ILogger<ReportsIngestionService> _logger;
 
@@ -64,6 +67,24 @@ namespace GeoPulse.Ingestion.Service.Reports
             foreach (var file in files)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+
+                // Обзорные Markdown-документы проекта (docs/*.md) индексируются как
+                // system_doc: секции по заголовкам, field_name = GeoPulse.
+                if (file.SourceType == SystemDocSourceType)
+                {
+                    var published = PublishSystemDocument(producer, topic, file, maxChars, overlap);
+                    if (published == 0)
+                    {
+                        filesSkipped++;
+                    }
+                    else
+                    {
+                        filesProcessed++;
+                        chunksPublished += published;
+                    }
+
+                    continue;
+                }
 
                 string text;
                 try
@@ -116,7 +137,7 @@ namespace GeoPulse.Ingestion.Service.Reports
             producer.Flush(TimeSpan.FromSeconds(30));
 
             _logger.LogInformation(
-                "Отчёты Volve: файлов {Files}, пропущено {Skipped}, чанков опубликовано в {Topic}: {Chunks}",
+                "Документы RAG: файлов {Files}, пропущено {Skipped}, чанков опубликовано в {Topic}: {Chunks}",
                 filesProcessed, filesSkipped, topic, chunksPublished);
 
             return Task.CompletedTask;
@@ -147,6 +168,15 @@ namespace GeoPulse.Ingestion.Service.Reports
                 foreach (var path in Directory.EnumerateFiles(wellRoot, "*_PLAN.txt", SearchOption.AllDirectories))
                 {
                     files.Add(new ReportFile(path, wellRoot, "plan_report"));
+                }
+            }
+
+            // Обзорный Markdown проекта (RAG): секции документа индексируются как system_doc.
+            if (TryResolveDirectory("Reports:DocsRoot", out var docsRoot))
+            {
+                foreach (var path in Directory.EnumerateFiles(docsRoot, "*.md", SearchOption.AllDirectories))
+                {
+                    files.Add(new ReportFile(path, docsRoot, SystemDocSourceType));
                 }
             }
 
@@ -183,6 +213,64 @@ namespace GeoPulse.Ingestion.Service.Reports
             return file.SourceType == "field_report"
                 ? ("VOLVE", string.Empty, heading)
                 : ("VOLVE", parent, heading);
+        }
+
+        /// <summary>
+        /// Публикует секции Markdown-документа как чанки report.document: заголовок секции
+        /// идёт в <c>heading</c>, field_name — «GeoPulse», <c>source_ref</c> стабилен
+        /// (повторный импорт идемпотентно перезаписывает те же точки Qdrant).
+        /// </summary>
+        private int PublishSystemDocument(
+            IProducer<string, string> producer,
+            string topic,
+            ReportFile file,
+            int maxChars,
+            int overlap)
+        {
+            IReadOnlyList<MarkdownSection> sections;
+            try
+            {
+                sections = ReportDocumentParser.ReadMarkdownSections(file.Path);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Не удалось разобрать Markdown-документ: {Path}", file.Path);
+                return 0;
+            }
+
+            if (sections.Count == 0)
+            {
+                _logger.LogWarning("Пустой Markdown-документ (пропуск): {Path}", file.Path);
+                return 0;
+            }
+
+            var documentId = Path.GetRelativePath(file.Root, file.Path).Replace('\\', '/');
+            var published = 0;
+
+            for (var sectionIndex = 0; sectionIndex < sections.Count; sectionIndex++)
+            {
+                var section = sections[sectionIndex];
+                var chunks = TextChunker.Split(section.Body, maxChars, overlap);
+
+                for (var index = 0; index < chunks.Count; index++)
+                {
+                    var document = new ReportDocumentData
+                    {
+                        SourceType = SystemDocSourceType,
+                        FieldName = SystemDocFieldName,
+                        WellName = string.Empty,
+                        Heading = section.Heading,
+                        Content = chunks[index],
+                        SourceRef = $"{SystemDocSourceType}:{documentId}:{sectionIndex}:{index}",
+                        ChunkIndex = index
+                    };
+
+                    Publish(producer, topic, SystemDocFieldName, new ReportDocumentEvent { Data = document });
+                    published++;
+                }
+            }
+
+            return published;
         }
 
         private void Publish(

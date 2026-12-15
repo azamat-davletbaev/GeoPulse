@@ -20,31 +20,61 @@ namespace GeoPulse.WebAPI.Controllers
     public class DocumentsController : ControllerBase
     {
         /// <summary>
-        /// Детерминированный ответ при пустой выдаче поиска (ни одного чанка выше порога
-        /// релевантности). В этом случае модель не вызывается вовсе, поэтому выдумать
-        /// инциденты, компании или даты она не может.
+        /// Системный промпт режима A (контекст найден). Написан на английском (строже соблюдается
+        /// instruction following и дешевле по входным токенам), но жёстко требует ответ на русском
+        /// языке. Факты приоритетно берутся из блока «Context» со ссылками [Field/Heading], но при
+        /// неполном покрытии (например, вопрос о конкретной скважине вроде 15/9-F-12, а в выдаче —
+        /// только отчёты уровня месторождения) модель не отказывается одной строкой, а честно
+        /// помечает пробел и даёт полезный ответ по доступному контексту и общим знаниям нефтегаза.
         /// </summary>
-        private const string NoRelevantSourcesAnswer =
-            "По вашему запросу в базе документов не найдено релевантных материалов (ниже порога релевантности). " +
-            "Попробуйте переформулировать запрос на английском языке или уточнить месторождение.";
+        private const string GroundedSystemPrompt =
+            "You are an assistant for oil and gas field documents.\n" +
+            "RULES (never violate them):\n" +
+            "1. Prefer the facts from the Context block below and cite them as [Field/Heading] when such " +
+            "labels are present in the Context.\n" +
+            "2. Never invent or substitute dates, field, well or company names, people names, incidents, " +
+            "events, specific numbers or units of measurement that are not present in the Context.\n" +
+            "3. If the Context chunks do not contain the exact answer for the requested sub-entity " +
+            "(for example, the question asks about a specific production well such as 15/9-F-12, while only " +
+            "field-level reports such as Discovery_report or Volve PUD were retrieved), DO NOT reply with a " +
+            "one-line refusal. Instead:\n" +
+            "   a) briefly state in Russian that specific report details for that exact item were not found " +
+            "in the documents;\n" +
+            "   b) still provide a helpful and accurate answer based on the available Context about the field " +
+            "(geology, reservoir, development history, facilities) and on general petroleum engineering " +
+            "knowledge;\n" +
+            "   c) strictly do not fabricate specific well numbers, dates, rates, volumes, tests or any other " +
+            "metrics for the item that is missing from the Context.\n" +
+            "4. If the Context is completely irrelevant to the question, say so briefly in Russian and still " +
+            "give a short general answer without inventing specific facts.\n" +
+            "5. Do not add strong recommendations or conclusions that contradict the Context.\n" +
+            "6. Always answer strictly in Russian, even if the question or the Context is in another language.";
 
         /// <summary>
-        /// Системный промпт RAG. Написан на английском (строже соблюдается instruction following
-        /// и дешевле по входным токенам), но жёстко требует ответ на русском языке; факты —
-        /// только из блока «Context», внешние знания и выдумывание сущностей запрещены.
+        /// Системный промпт режима B (поиск не вернул ни одного чанка выше порога релевантности).
+        /// Модель всё равно вызывается, чтобы естественно ответить на приветствие, мета-вопрос
+        /// («Что ты умеешь?»), простую математику или общий вопрос по нефтегазовой тематике, но при
+        /// этом не выдумывать конкретные факты по месторождениям и скважинам и явно сообщать об
+        /// отсутствии документов в базе знаний.
         /// </summary>
-        private const string SystemPrompt =
-            "You are an assistant for oil and gas field documents.\n" +
-            "STRICT RULES (never violate them):\n" +
-            "1. Use ONLY the facts from the Context block below. Outside knowledge, model memory, " +
-            "guesses and assumptions are forbidden.\n" +
-            "2. Never invent or substitute dates, field, well or company names, people names, " +
-            "incidents, events, numbers or units of measurement that are not present in the Context.\n" +
-            "3. If the Context does not contain the answer or the data is insufficient, reply exactly: " +
-            "«В предоставленных материалах этой информации нет» — and, if needed, list what is missing.\n" +
-            "4. Cite sources as [Field/Section] when such labels are present in the Context.\n" +
-            "5. Do not add recommendations, conclusions or opinions that do not follow directly from the Context.\n" +
-            "6. Always answer strictly in Russian, even if the question or the Context is in another language.";
+        private const string FallbackSystemPrompt =
+            "You are the GeoPulse AI assistant — an assistant of the GeoPulse oil and gas platform, " +
+            "which works with Volve field production/well data and SODIR field descriptions and licences.\n" +
+            "RULES for this answer (no matching document context was found):\n" +
+            "1. Always answer strictly in Russian, even if the question is in another language.\n" +
+            "2. You may answer greetings, meta-questions about yourself and your capabilities, simple math " +
+            "and other general conversational questions, and general or fundamental petroleum engineering " +
+            "and geology questions (reservoir properties, DST, well logging, oil and gas properties, " +
+            "production analysis) helpfully and concisely, using general professional knowledge.\n" +
+            "3. Never invent specific metrics, numbers, dates, operators, companies, fields or wells " +
+            "(for example production rates, test results, incident dates or operator names): such facts " +
+            "are allowed only when they come from the Context block.\n" +
+            "4. If the question requires specific facts about a field, well or document, say plainly that " +
+            "the source documents are not available in the knowledge base, but still explain the general " +
+            "concept if the question allows it.\n" +
+            "5. At the end of the answer, explicitly note in Russian that no matching documents were found " +
+            "in the GeoPulse knowledge base for this query " +
+            "(for example: «В базе знаний GeoPulse не найдено подходящих документов по этому запросу»).";
 
         private readonly IDocumentSearchService _search;
         private readonly IChatClient _chat;
@@ -81,7 +111,7 @@ namespace GeoPulse.WebAPI.Controllers
                 return ValidationProblem(ModelState);
             }
 
-            // scoreThreshold: null — порог берётся из AI:Search:ScoreThreshold (0.55 по умолчанию).
+            // scoreThreshold: null — порог берётся из AI:Search:ScoreThreshold (0.48 по умолчанию).
             var results = await _search.SearchAsync(
                 q,
                 top <= 0 ? 5 : Math.Min(top, 20),
@@ -115,27 +145,37 @@ namespace GeoPulse.WebAPI.Controllers
                 scoreThreshold: null,
                 cancellationToken: cancellationToken);
 
-            // Guardrail против галлюцинаций: при пустой выдаче Qdrant модель НЕ вызывается.
-            // Пустой контекст провоцирует fabricate-ответы (выдуманные инциденты и компании),
-            // поэтому клиент получает детерминированный отказ с пустым списком источников.
-            if (sources.Count == 0)
+            // Два режима заземления ответа (модель вызывается всегда — приветствия, мета-вопросы
+            // и общие вопросы по нефтегазу не должны упираться в детерминированный отказ):
+            // режим A (контекст найден) — приоритет фактам из Context, но при неполном покрытии
+            // (конкретная скважина против отчётов уровня месторождения) — гибкий ответ с пометкой
+            // пробела; режим B (контекст пуст) — общий помощник с явным отказом выдумывать
+            // конкретные факты и пометкой об отсутствии документов.
+            string systemPrompt;
+            string userPrompt;
+            if (sources.Count > 0)
             {
-                _logger.LogWarning(
+                var context = string.Join(
+                    "\n\n",
+                    sources.Select(source => $"[{source.FieldName}/{source.Heading}] {source.Content}"));
+                systemPrompt = GroundedSystemPrompt;
+                userPrompt = $"Context:\n{context}\n\nQuestion: {request.Question}";
+            }
+            else
+            {
+                _logger.LogInformation(
                     "RAG: по запросу «{Question}» (field: {Field}) нет чанков выше порога релевантности — " +
-                    "IChatClient не вызывается",
+                    "IChatClient вызывается в режиме общего помощника (fallback-промпт)",
                     request.Question,
                     string.IsNullOrWhiteSpace(request.Field) ? "<не задано>" : request.Field);
-                return Ok(new AskResponse(NoRelevantSourcesAnswer, Array.Empty<DocumentSearchResult>()));
+                systemPrompt = FallbackSystemPrompt;
+                userPrompt = $"Question: {request.Question}";
             }
-
-            var context = string.Join(
-                "\n\n",
-                sources.Select(source => $"[{source.FieldName}/{source.Heading}] {source.Content}"));
 
             var messages = new List<ChatMessage>
             {
-                new(ChatRole.System, SystemPrompt),
-                new(ChatRole.User, $"Context:\n{context}\n\nQuestion: {request.Question}")
+                new(ChatRole.System, systemPrompt),
+                new(ChatRole.User, userPrompt)
             };
 
             try

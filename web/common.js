@@ -45,6 +45,28 @@
     return response.json();
   }
 
+  // POST с JSON-телом (используется RAG-чатом: /api/documents/ask). При ошибке
+  // старается вытащить detail/title из ProblemDetails, чтобы показать его в UI.
+  async function postJson(path, body) {
+    const response = await fetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify(body)
+    });
+    if (!response.ok) {
+      let detail = '';
+      try {
+        const data = await response.json();
+        const message = data && (data.detail || data.title);
+        detail = message ? `: ${message}` : '';
+      } catch (error) {
+        detail = '';
+      }
+      throw new Error(`HTTP ${response.status} (${path})${detail}`);
+    }
+    return response.json();
+  }
+
   // Единая точность на всех страницах — ровно 2 знака после запятой.
   function formatNumber(value) {
     return Number(value ?? 0).toLocaleString('ru-RU', {
@@ -230,6 +252,7 @@
     CHART_FONT,
     whenFontsReady,
     fetchJson,
+    postJson,
     mapLimit,
     formatNumber,
     escapeHtml,

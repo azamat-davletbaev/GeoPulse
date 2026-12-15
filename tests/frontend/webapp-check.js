@@ -323,12 +323,27 @@ globalThis.document = (() => {
       id,
       attrs: {},
       classes: new Set(),
+      children: [],
+      childElementCount: 0,
+      className: '',
       hidden: true,
       textContent: '',
       innerHTML: '',
       style: {},
       addEventListener() {},
       querySelectorAll: () => [],
+      appendChild(child) {
+        node.children.push(child);
+        node.childElementCount = node.children.length;
+        return child;
+      },
+      append(...children) {
+        for (const child of children) {
+          node.appendChild(child);
+        }
+      },
+      contains: () => false,
+      focus() {},
       setAttribute(name, value) {
         node.attrs[name] = String(value);
       },
@@ -357,7 +372,13 @@ globalThis.document = (() => {
         nodes.set(id, createNode(id));
       }
       return nodes.get(id);
-    }
+    },
+    // Чат собирает сообщения через createElement/appendChild — минимальная
+    // заглушка узла, чтобы app.js инициализировался в песочнице без браузера.
+    createElement(tag) {
+      return createNode('el-' + String(tag));
+    },
+    addEventListener() {}
   };
 })();
 
@@ -382,9 +403,10 @@ async function checkSelection(problems) {
     problems.push('вернулся попап Leaflet: bindPopup вызван ' + popupBinds.count + ' раз');
   }
 
-  // 2. Панель скрыта до первого выбора; список скважин уже построен.
-  if (panel.classList.contains('open')) {
-    problems.push('панель открыта до выбора скважины');
+  // 2. До выбора скважины карточка пуста: на десктопе сайдбар всегда виден и
+  //    открыт по умолчанию на вкладке «AI-ассистент», а список скважин уже построен.
+  if (title.textContent.indexOf('ok-full') !== -1) {
+    problems.push('карточка заполнена до выбора скважины');
   }
 
   const rows = (list.innerHTML.match(/data-well-id=/g) || []).length;
@@ -421,10 +443,11 @@ async function checkSelection(problems) {
     problems.push('подсветка линии не даёт +1 px: ' + JSON.stringify(lastStyle(highlighted[0])));
   }
 
-  // 4. Повторный клик по той же скважине снимает выбор и прячет панель.
+  // 4. Повторный клик по той же скважине снимает выбор и очищает карточку
+  //    (на десктопе сам сайдбар остаётся видимым).
   wellhead.fire('click');
-  await sleep(50);
-  if (panel.classList.contains('open')) {
+  await sleep(250);
+  if (title.textContent.indexOf('ok-full') !== -1 || !summary.hidden) {
     problems.push('повторный клик по скважине не снял выбор');
   }
 
@@ -556,10 +579,11 @@ setTimeout(async () => {
     await checkAutoSelect(problems);
   }
 
-  // 9. Без данных о добыче автовыбора нет: панель остаётся скрытой, график не создаётся.
+  // 9. Без данных о добыче автовыбора нет: скважина не выбрана, график не создаётся.
   if (scenario === 'empty') {
-    if (document.getElementById('panel').classList.contains('open')) {
-      problems.push('в сценарии без данных панель открылась автоматически');
+    const title = document.getElementById('panel-title');
+    if (title.textContent.indexOf('no-coords') !== -1 || title.textContent.indexOf('null-coords') !== -1) {
+      problems.push('в сценарии без данных скважина выбрана автоматически');
     }
     if (chartInits.count !== 0) {
       problems.push('в сценарии без данных отрисован график: ' + chartInits.count);

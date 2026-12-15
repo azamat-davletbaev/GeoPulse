@@ -36,6 +36,9 @@ COPY ["data/sodir", "/app/data/sodir"]
 # Отчёты Volve для RAG (--source reports → sodir-ingest → Qdrant geopulse_docs).
 COPY ["data/volve_reports", "/app/data/volve_reports"]
 
+# Обзорный документ проекта для RAG (docs/geopulse-overview.md → system_doc в Qdrant).
+COPY ["docs", "/app/docs"]
+
 # Источник импорта выбирается аргументом при запуске:
 #   docker run --rm geopulse-ingestion                    # volve (по умолчанию)
 #   docker run --rm geopulse-ingestion --source sodir     # SODIR

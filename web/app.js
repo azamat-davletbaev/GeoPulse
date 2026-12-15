@@ -5,6 +5,7 @@
 (function () {
   const {
     fetchJson,
+    postJson,
     mapLimit,
     formatNumber,
     escapeHtml,
@@ -140,6 +141,39 @@
     fillOpacity: 0.08
   };
 
+  // Слой устьев стволов SODIR: ~8 500 точек рисуются через Canvas-рендерер Leaflet
+  // в отдельном пейне (выше полигонов, ниже подписей и траекторий Volve). Цвет
+  // точки выводится из существующего свойства purpose (бэкенд отдаёт wlbPurpose).
+  const SODIR_WELLBORE_PANE = 'wellbores';
+  const SODIR_WELLBORE_PANE_Z_INDEX = 230;
+  const SODIR_WELLBORE_RADIUS = 4;
+  const SODIR_WELLBORE_COLOR_DEVELOPMENT = '#3b82f6';
+  const SODIR_WELLBORE_COLOR_EXPLORATION = '#f97316';
+  const SODIR_WELLBORE_COLOR_OTHER = '#9ca3af';
+  const SODIR_WELLBORE_DEVELOPMENT_PURPOSES = new Set(['PRODUCTION', 'INJECTION']);
+  const SODIR_WELLBORE_EXPLORATION_PURPOSES = new Set(['WILDCAT', 'APPRAISAL', 'OBSERVATION']);
+
+  // Левый сайдбар месторождений: перелёт к контуру поля / кусту Volve.
+  const FIELD_FLY_PADDING = 40;
+  const FIELD_FLY_MAX_ZOOM = 11;
+  const VOLVE_FLY_MAX_ZOOM = 14;
+
+  // AI-ассистент (RAG): эндпоинт вопроса и файл стартовых подсказок.
+  const ASK_ENDPOINT = '/api/documents/ask';
+  const PROMPTS_URL = '/prompts.json';
+  const CHAT_GREETING =
+    'Здравствуйте! Спросите о месторождениях Норвежского шельфа, лицензиях, геологии и добыче — ' +
+    'ответ будет основан на описаниях SODIR.';
+  const CHAT_PENDING_TEXT = 'Думаю над ответом…';
+  const CHAT_PENDING_RESTORED_TEXT =
+    'Ответ не был получен: запрос прервался при переходе на другую страницу. Повторите вопрос.';
+
+  // Ключи sessionStorage: состояние карты и чат переживают переход по вкладкам.
+  const MAP_STATE_SESSION_KEY = 'geopulse.mapState';
+  const LAYER_STATE_SESSION_KEY = 'geopulse.layerState';
+  const SELECTION_SESSION_KEY = 'geopulse.selection';
+  const CHAT_SESSION_KEY = 'geopulse.chat';
+
   const FALLBACK_CENTER = [0, 0];
   const FALLBACK_ZOOM = 2;
 
@@ -173,12 +207,32 @@
   // Токен отложенной подгонки: новый выбор или закрытие панели отменяют предыдущую,
   // чтобы запоздавший fitBounds не перебил актуальный вид карты.
   let panelFitToken = 0;
-  // Слои SODIR: слой Leaflet и чекбокс-переключатель. Слой не добавляется на карту,
-  // пока пользователь не включит соответствующий флажок.
+  // Слои SODIR: слой Leaflet и чекбокс-переключатель. Лицензии, месторождения и
+  // стволы включены по умолчанию (см. разметку), состояния сохраняются в sessionStorage.
   const sodirLayers = {
     licences: { layer: null, toggle: null },
-    fields: { layer: null, toggle: null }
+    fields: { layer: null, toggle: null },
+    wellbores: { layer: null, toggle: null }
   };
+  // Индекс месторождений SODIR для сайдбара: { name, layer, properties }.
+  let fieldIndex = [];
+  // Скважины Volve с валидными координатами — для пункта «Volve» в сайдбаре.
+  let volveWells = [];
+  // Элементы списка сайдбара (Volve + месторождения SODIR по алфавиту).
+  let drawerEntries = [];
+  // Выбранный объект SODIR (поле или ствол) для вкладки «Карточка».
+  let selectedSodir = null;
+  // Отложенное восстановление выбранного объекта после загрузки данных.
+  let pendingSelection = null;
+  let selectionRestored = false;
+  let wellsDataReady = false;
+  let sodirDataReady = false;
+  // Активная вкладка сайдбара (по умолчанию AI-ассистент).
+  let activeTab = 'ai';
+  // Идёт ли запрос к AI-ассистенту.
+  let chatPending = false;
+  // История чата (переживает переход по страницам в рамках вкладки).
+  let chatHistory = [];
 
   function el(id) {
     return document.getElementById(id);
@@ -312,12 +366,16 @@
   }
   function openPanel() {
     const panel = el('panel');
+    if (panel === null) {
+      return;
+    }
     // Подгон карты нужен только при переходе «закрыто → открыто»: повторные вызовы
     // в рамках одного выбора (скелетон → график → ошибка) вид карты не двигают.
     const wasOpen = panel.classList.contains('open');
 
     panel.classList.add('open');
     panel.setAttribute('aria-hidden', 'false');
+    syncPanelToggle();
 
     if (!wasOpen) {
       // На десктопе функция сразу выходит: панель не перекрывает куст.
@@ -325,11 +383,198 @@
     }
   }
 
-  // Панель не закрывается кликом по карте: единственный способ — крестик,
-  // и он же снимает выбор скважины (см. clearSelection).
+  // На десктопе сайдбар всегда видим (CSS), поэтому закрытие касается только
+  // мобильного нижнего листа: снимаем класс open и скрываем от вспомогательных технологий.
   function closePanel() {
-    el('panel').classList.remove('open');
-    el('panel').setAttribute('aria-hidden', 'true');
+    const panel = el('panel');
+    if (panel === null) {
+      return;
+    }
+    if (isMobileLayout()) {
+      panel.classList.remove('open');
+      panel.setAttribute('aria-hidden', 'true');
+      restoreViewAfterPanel();
+    }
+    syncPanelToggle();
+  }
+
+  // Мобильная кнопка открытия панели видна только когда нижний лист свёрнут.
+  function syncPanelToggle() {
+    const toggle = el('panel-toggle');
+    const panel = el('panel');
+    if (toggle === null || panel === null) {
+      return;
+    }
+    toggle.hidden = panel.classList.contains('open') || !isMobileLayout();
+  }
+
+  // ------------------------------------------------------------------
+  // Вкладки сайдбара и карточка объекта
+  // ------------------------------------------------------------------
+
+  function activateTab(kind) {
+    const cardTab = el('tab-card');
+    const aiTab = el('tab-ai');
+    const cardPane = el('tab-card-pane');
+    const aiPane = el('tab-ai-pane');
+    if (cardTab === null || aiTab === null || cardPane === null || aiPane === null) {
+      return;
+    }
+    const showCard = kind === 'card';
+    activeTab = showCard ? 'card' : 'ai';
+    cardTab.classList.toggle('active', showCard);
+    aiTab.classList.toggle('active', !showCard);
+    cardTab.setAttribute('aria-selected', showCard ? 'true' : 'false');
+    aiTab.setAttribute('aria-selected', showCard ? 'false' : 'true');
+    cardPane.hidden = !showCard;
+    aiPane.hidden = showCard;
+    if (showCard) {
+      resizeChartSoon();
+    }
+  }
+
+  // График мог инициализироваться на скрытой вкладке (автовыбор без переключения) —
+  // после показа «Карточки» пересчитываем его размер под контейнер.
+  function resizeChartSoon() {
+    if (!chart || typeof chart.resize !== 'function') {
+      return;
+    }
+    const run = () => {
+      if (chart && typeof chart.resize === 'function') {
+        chart.resize();
+      }
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(run);
+    } else {
+      setTimeout(run, 0);
+    }
+  }
+
+  function setChartVisible(visible) {
+    const block = el('chart-block');
+    if (block !== null) {
+      block.hidden = !visible;
+    }
+  }
+
+  function setCardEmpty(visible) {
+    const empty = el('card-empty');
+    if (empty !== null) {
+      empty.hidden = !visible;
+    }
+  }
+
+  function setAskButtonVisible(visible) {
+    const button = el('ask-ai');
+    if (button !== null) {
+      button.hidden = !visible;
+    }
+  }
+
+  function hideSodirDetails() {
+    const details = el('sodir-details');
+    if (details !== null) {
+      details.hidden = true;
+      details.innerHTML = '';
+    }
+  }
+
+  function showCardEmpty() {
+    el('panel-title').textContent = 'Карточка';
+    disposeChart();
+    showPanelSkeleton(false);
+    clearSummary();
+    hideSodirDetails();
+    setChartVisible(false);
+    setCardEmpty(true);
+    setAskButtonVisible(false);
+  }
+
+  function showWellCardShell(switchTab) {
+    setCardEmpty(false);
+    hideSodirDetails();
+    setChartVisible(true);
+    setAskButtonVisible(true);
+    if (switchTab !== false) {
+      activateTab('card');
+    }
+  }
+
+  function sodirDetailsHtml(type, properties) {
+    const props = properties || {};
+    const rows = type === 'field'
+      ? summaryRow('Месторождение', escapeHtml(props.fieldName || '—')) +
+        summaryRow('Статус', escapeHtml(props.currentActivityStatus || '—')) +
+        summaryRow('Район', escapeHtml(props.mainArea || '—')) +
+        summaryRow('Углеводороды', escapeHtml(props.hcType || '—'))
+      : summaryRow('Ствол', escapeHtml(props.wellboreName || '—')) +
+        summaryRow('Месторождение', escapeHtml(props.fieldName || '—')) +
+        summaryRow('Назначение', escapeHtml(props.purpose || '—')) +
+        summaryRow('Код НПД', escapeHtml(props.npdidWellbore || '—'));
+
+    const url = props.factMapUrl;
+    const link = typeof url === 'string' && /^https?:\/\//i.test(url)
+      ? `<a class="button summary-report" href="${escapeHtml(url)}" target="_blank" rel="noopener">Открыть на FactMaps</a>`
+      : '';
+    return `<dl class="summary-list">${rows}</dl>${link}`;
+  }
+
+  function showSodirCard(type, properties) {
+    const props = properties || {};
+    el('panel-title').textContent = type === 'field'
+      ? `Месторождение ${props.fieldName || ''}`
+      : `Ствол ${props.wellboreName || ''}`;
+    el('panel-error').hidden = true;
+    disposeChart();
+    showPanelSkeleton(false);
+    clearSummary();
+    setChartVisible(false);
+    setCardEmpty(false);
+    const details = el('sodir-details');
+    if (details !== null) {
+      details.innerHTML = sodirDetailsHtml(type, props);
+      details.hidden = false;
+    }
+    setAskButtonVisible(true);
+    openPanel();
+    activateTab('card');
+  }
+
+  function initSidebar() {
+    const cardTab = el('tab-card');
+    const aiTab = el('tab-ai');
+    if (cardTab !== null) {
+      cardTab.addEventListener('click', () => activateTab('card'));
+    }
+    if (aiTab !== null) {
+      aiTab.addEventListener('click', () => activateTab('ai'));
+    }
+
+    const askButton = el('ask-ai');
+    if (askButton !== null) {
+      askButton.addEventListener('click', askAiAboutObject);
+    }
+
+    const panelToggle = el('panel-toggle');
+    if (panelToggle !== null) {
+      panelToggle.addEventListener('click', () => {
+        const panel = el('panel');
+        if (panel === null) {
+          return;
+        }
+        if (panel.classList.contains('open')) {
+          closePanel();
+        } else {
+          activateTab('ai');
+          openPanel();
+        }
+      });
+    }
+
+    activateTab('ai');
+    showCardEmpty();
+    syncPanelToggle();
   }
 
   function showPanelSkeleton(visible) {
@@ -519,21 +764,23 @@
 
     selectedWell = null;
     selectedMonthly = null;
+    selectedSodir = null;
     selectionToken += 1;
 
-    disposeChart();
-    showPanelSkeleton(false);
-    clearSummary();
     el('panel-error').hidden = true;
+    showCardEmpty();
     syncWellListSelection();
     closePanel();
-    // Мобильный режим: панель больше ничего не перекрывает — возвращаем прежний вид.
-    restoreViewAfterPanel();
+    persistSelection();
   }
 
-  async function selectWell(well) {
+  async function selectWell(well, options) {
+    const switchTab = !options || options.switchTab !== false;
     if (selectedWell !== null) {
       highlightWell(selectedWell.wellId, false);
+    }
+    if (selectedSodir !== null) {
+      selectedSodir = null;
     }
 
     selectedWell = well;
@@ -541,6 +788,8 @@
     // Подсветка не ждёт сети: выбор на карте виден сразу.
     highlightWell(well.wellId, true);
     syncWellListSelection();
+    showWellCardShell(switchTab);
+    persistSelection();
 
     const token = ++selectionToken;
 
@@ -744,8 +993,9 @@
     autoSelectDone = true;
     preloadPromise
       .then(() => {
-        // Пользователь успел выбрать скважину сам — его выбор не перебиваем.
-        if (selectedWell !== null) {
+        // Пользователь успел выбрать скважину сам или восстановлен сохранённый
+        // выбор — его не перебиваем.
+        if (selectedWell !== null || selectedSodir !== null || pendingSelection !== null) {
           return undefined;
         }
 
@@ -754,7 +1004,9 @@
           return undefined;
         }
 
-        return selectWell(best);
+        // Автовыбор при старте не должен уводить с вкладки «AI-ассистент»:
+        // карточка наполняется, но активная вкладка остаётся прежней.
+        return selectWell(best, { switchTab: false });
       })
       .catch((error) => {
         console.warn('Автовыбор скважины не выполнен', error);
@@ -1369,6 +1621,175 @@
   // Слои SODIR: лицензии и контуры месторождений (GeoJSON из /api/sodir/*)
   // ------------------------------------------------------------------
 
+  // ------------------------------------------------------------------
+  // Выбор объекта SODIR (поле / ствол) и карточка
+  // ------------------------------------------------------------------
+
+  function selectSodirObject(type, properties, layer) {
+    if (selectedWell !== null) {
+      // Убираем подсветку скважины Volve, но панель не закрываем — на её месте
+      // показываем карточку выбранного объекта SODIR.
+      highlightWell(selectedWell.wellId, false);
+      selectedWell = null;
+      selectedMonthly = null;
+      selectionToken += 1;
+    }
+
+    selectedSodir = { type, properties: properties || {}, layer: layer || null };
+    syncWellListSelection();
+    showSodirCard(type, selectedSodir.properties);
+    persistSelection();
+  }
+
+  // ------------------------------------------------------------------
+  // Сохранение состояния (карта, слои, выбор) в sessionStorage
+  // ------------------------------------------------------------------
+
+  function saveMapState() {
+    if (!map) {
+      return;
+    }
+    try {
+      const center = map.getCenter();
+      sessionStorage.setItem(MAP_STATE_SESSION_KEY, JSON.stringify({
+        center: [center.lat, center.lng],
+        zoom: map.getZoom()
+      }));
+    } catch (error) {
+      // sessionStorage недоступен (приватный режим) — просто пропускаем.
+    }
+  }
+
+  function readMapState() {
+    try {
+      const raw = sessionStorage.getItem(MAP_STATE_SESSION_KEY);
+      if (!raw) {
+        return null;
+      }
+      const parsed = JSON.parse(raw);
+      if (!parsed || !Array.isArray(parsed.center) || parsed.center.length < 2) {
+        return null;
+      }
+      const lat = Number(parsed.center[0]);
+      const lng = Number(parsed.center[1]);
+      const zoom = Number(parsed.zoom);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng) || !Number.isFinite(zoom)) {
+        return null;
+      }
+      if (Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+        return null;
+      }
+      return { center: [lat, lng], zoom };
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function saveLayerState() {
+    try {
+      const state = {};
+      for (const kind of Object.keys(sodirLayers)) {
+        const toggle = sodirLayers[kind].toggle;
+        if (toggle !== null && toggle !== undefined) {
+          state[kind] = Boolean(toggle.checked);
+        }
+      }
+      sessionStorage.setItem(LAYER_STATE_SESSION_KEY, JSON.stringify(state));
+    } catch (error) {
+      // ignore
+    }
+  }
+
+  function applySavedLayerState() {
+    let state = null;
+    try {
+      const raw = sessionStorage.getItem(LAYER_STATE_SESSION_KEY);
+      state = raw ? JSON.parse(raw) : null;
+    } catch (error) {
+      state = null;
+    }
+    if (!state || typeof state !== 'object') {
+      return;
+    }
+    for (const kind of Object.keys(sodirLayers)) {
+      const toggle = sodirLayers[kind].toggle;
+      if (toggle !== null && typeof state[kind] === 'boolean') {
+        toggle.checked = state[kind];
+      }
+    }
+  }
+
+  function persistSelection() {
+    try {
+      if (selectedWell !== null) {
+        sessionStorage.setItem(SELECTION_SESSION_KEY, JSON.stringify({
+          type: 'well',
+          wellId: selectedWell.wellId
+        }));
+      } else if (selectedSodir !== null) {
+        sessionStorage.setItem(SELECTION_SESSION_KEY, JSON.stringify({
+          type: selectedSodir.type,
+          properties: selectedSodir.properties
+        }));
+      } else {
+        sessionStorage.removeItem(SELECTION_SESSION_KEY);
+      }
+    } catch (error) {
+      // ignore
+    }
+  }
+
+  function readSelection() {
+    try {
+      const raw = sessionStorage.getItem(SELECTION_SESSION_KEY);
+      if (!raw) {
+        return null;
+      }
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  // Восстанавливает выбранный объект, как только нужные данные загружены.
+  function tryResolvePendingSelection() {
+    if (pendingSelection === null || selectionRestored) {
+      return;
+    }
+    const type = pendingSelection.type;
+    if (type === 'well') {
+      if (!wellsDataReady) {
+        return;
+      }
+      const well = wellsById.get(Number(pendingSelection.wellId));
+      pendingSelection = null;
+      selectionRestored = true;
+      if (well !== undefined) {
+        selectWell(well);
+      }
+      return;
+    }
+    if (type === 'field' || type === 'wellbore') {
+      if (!sodirDataReady) {
+        return;
+      }
+      const properties = pendingSelection.properties || {};
+      let layer = null;
+      if (type === 'field') {
+        const entry = fieldIndex.find((item) => item.name === properties.fieldName);
+        if (entry !== undefined) {
+          layer = entry.layer;
+        }
+      }
+      pendingSelection = null;
+      selectionRestored = true;
+      selectSodirObject(type, properties, layer);
+      return;
+    }
+    pendingSelection = null;
+  }
+
   function popupRow(label, value) {
     if (value === null || value === undefined || value === '') {
       return '';
@@ -1382,6 +1803,19 @@
     }
     return `<div class="sodir-popup-row"><dt>${escapeHtml(label)}</dt>` +
       `<dd><a href="${escapeHtml(url)}" target="_blank" rel="noopener">Открыть на FactMaps</a></dd></div>`;
+  }
+
+  // Кнопка попапа месторождения: переключает сайдбар на AI-ассистента и задаёт
+  // вопрос о поле. Имя поля уходит в data-атрибут (экранировано escapeHtml),
+  // клик ловится делегированным обработчиком initSodirPopupAskAi.
+  function popupAskAiButton(fieldName) {
+    const name = typeof fieldName === 'string' ? fieldName.trim() : '';
+    if (name.length === 0) {
+      return '';
+    }
+    return `<div class="sodir-popup-actions">` +
+      `<button type="button" class="popup-ask-ai-btn" data-ask-field="${escapeHtml(name)}">` +
+      `Спросить у AI ассистента</button></div>`;
   }
 
   function licencePopupHtml(properties) {
@@ -1400,10 +1834,11 @@
     const rows =
       popupRow('Статус', props.currentActivityStatus) +
       popupRow('Район', props.mainArea) +
-      popupRow('Углеводороды', props.hcType) +
-      popupLink('Карта', props.factMapUrl);
+      popupRow('Углеводороды', props.hcType);
     return `<div class="sodir-popup"><div class="sodir-popup-title">Месторождение ${escapeHtml(props.fieldName || '')}</div>` +
-      `<dl class="sodir-popup-list">${rows}</dl></div>`;
+      `<dl class="sodir-popup-list">${rows}</dl>` +
+      popupAskAiButton(props.fieldName) +
+      `</div>`;
   }
 
   function syncSodirLayer(kind) {
@@ -1418,38 +1853,103 @@
     }
   }
 
-  function buildSodirLayer(geojson, pane, style, popupBuilder) {
+  // Цвет точки ствола SODIR по существующему свойству purpose (бэкенд отдаёт
+  // wlbPurpose: PRODUCTION/INJECTION — добывающие, WILDCAT/APPRAISAL/OBSERVATION —
+  // поисково-разведочные, остальное — прочие).
+  function wellboreColor(purpose) {
+    const key = String(purpose || '').trim().toUpperCase();
+    if (SODIR_WELLBORE_DEVELOPMENT_PURPOSES.has(key)) {
+      return SODIR_WELLBORE_COLOR_DEVELOPMENT;
+    }
+    if (SODIR_WELLBORE_EXPLORATION_PURPOSES.has(key)) {
+      return SODIR_WELLBORE_COLOR_EXPLORATION;
+    }
+    return SODIR_WELLBORE_COLOR_OTHER;
+  }
+
+  function wellborePopupHtml(properties) {
+    const props = properties || {};
+    const rows =
+      popupRow('Месторождение', props.fieldName) +
+      popupRow('Назначение', props.purpose) +
+      popupRow('Код НПД', props.npdidWellbore);
+    return `<div class="sodir-popup"><div class="sodir-popup-title">Ствол ${escapeHtml(props.wellboreName || '')}</div>` +
+      `<dl class="sodir-popup-list">${rows}</dl></div>`;
+  }
+
+  // Слой стволов SODIR (~8 500 точек) рисуется через Canvas-рендерер Leaflet:
+  // один canvas вместо тысяч DOM-узлов SVG — карта не «подвисает» при отрисовке.
+  function buildWellboreLayer(geojson) {
+    const renderer = L.canvas({ padding: 0.5, pane: SODIR_WELLBORE_PANE });
+    return L.geoJSON(geojson, {
+      pointToLayer: (feature, latlng) => {
+        const purpose = feature && feature.properties ? feature.properties.purpose : null;
+        const color = wellboreColor(purpose);
+        return L.circleMarker(latlng, {
+          renderer: renderer,
+          radius: SODIR_WELLBORE_RADIUS,
+          color: color,
+          weight: 1,
+          opacity: 0.9,
+          fillColor: color,
+          fillOpacity: 0.85
+        });
+      },
+      onEachFeature: (feature, layer) => {
+        layer.bindPopup(() => wellborePopupHtml(feature.properties));
+        layer.on('click', () => selectSodirObject('wellbore', feature.properties, layer));
+      }
+    });
+  }
+
+  function buildSodirLayer(geojson, pane, style, popupBuilder, onFeature) {
     return L.geoJSON(geojson, {
       pane: pane,
       style: style,
       onEachFeature: (feature, layer) => {
         layer.bindPopup(() => popupBuilder(feature.properties));
+        if (typeof onFeature === 'function') {
+          onFeature(feature, layer);
+        }
       }
     });
   }
 
-  // Загружает оба слоя SODIR и вешает чекбоксы. Ошибки не валят карту скважин.
+  // Загружает слои SODIR (лицензии, месторождения, стволы) и вешает чекбоксы.
+  // Ошибки отдельных слоёв не валят карту скважин.
   async function loadSodirLayers() {
     sodirLayers.licences.toggle = el('toggle-licences');
     sodirLayers.fields.toggle = el('toggle-fields');
+    sodirLayers.wellbores.toggle = el('toggle-wellbores');
+
+    // Восстанавливаем состояния чекбоксов до построения слоёв.
+    applySavedLayerState();
 
     const bindToggle = (kind) => {
       const state = sodirLayers[kind];
       if (state.toggle !== null) {
-        state.toggle.addEventListener('change', () => syncSodirLayer(kind));
+        state.toggle.addEventListener('change', () => {
+          syncSodirLayer(kind);
+          saveLayerState();
+        });
       }
     };
     bindToggle('licences');
     bindToggle('fields');
+    bindToggle('wellbores');
 
     try {
-      const [licences, fields] = await Promise.all([
+      const [licences, fields, wellbores] = await Promise.all([
         fetchJson('/api/sodir/licences').catch((error) => {
           console.warn('Слой лицензий SODIR не загружен', error);
           return null;
         }),
         fetchJson('/api/sodir/fields').catch((error) => {
           console.warn('Слой месторождений SODIR не загружен', error);
+          return null;
+        }),
+        fetchJson('/api/sodir/wellbores').catch((error) => {
+          console.warn('Слой скважин SODIR не загружен', error);
           return null;
         })
       ]);
@@ -1461,13 +1961,561 @@
       }
 
       if (fields !== null) {
+        fieldIndex = [];
         sodirLayers.fields.layer = buildSodirLayer(
-          fields, FIELD_PANE, SODIR_FIELD_STYLE, fieldPopupHtml);
+          fields, FIELD_PANE, SODIR_FIELD_STYLE, fieldPopupHtml,
+          (feature, layer) => {
+            const name = feature && feature.properties ? feature.properties.fieldName : null;
+            if (typeof name === 'string' && name.length > 0) {
+              fieldIndex.push({ name, layer, properties: feature.properties });
+            }
+            layer.on('click', () => selectSodirObject('field', feature.properties, layer));
+          });
         syncSodirLayer('fields');
+      }
+
+      if (wellbores !== null) {
+        sodirLayers.wellbores.layer = buildWellboreLayer(wellbores);
+        syncSodirLayer('wellbores');
       }
     } catch (error) {
       console.warn('Слои SODIR не загружены', error);
+    } finally {
+      sodirDataReady = true;
+      refreshFieldDrawer();
+      tryResolvePendingSelection();
     }
+  }
+
+  // ------------------------------------------------------------------
+  // Левый сайдбар месторождений (сворачиваемая панель вместо поиска)
+  // ------------------------------------------------------------------
+
+  function refreshFieldDrawer() {
+    const sorted = fieldIndex
+      .slice()
+      .sort((a, b) => a.name.localeCompare(b.name, 'ru', { sensitivity: 'base' }));
+    drawerEntries = [{ key: 'volve', name: 'Volve', type: 'volve' }].concat(
+      sorted.map((item) => ({
+        key: 'field:' + item.name,
+        name: item.name,
+        type: 'field',
+        entry: item
+      })));
+
+    const filter = el('field-drawer-filter');
+    renderFieldDrawer(filter !== null ? filter.value : '');
+  }
+
+  function renderFieldDrawer(query) {
+    const list = el('field-drawer-list');
+    if (list === null) {
+      return;
+    }
+    const needle = String(query || '').trim().toLowerCase();
+    const entries = drawerEntries.filter((item) =>
+      needle.length === 0 || item.name.toLowerCase().includes(needle));
+
+    if (entries.length === 0) {
+      list.innerHTML = '<li class="field-drawer-empty">Ничего не найдено</li>';
+      return;
+    }
+
+    list.innerHTML = entries.map((item) =>
+      `<li><button type="button" class="field-drawer-item` +
+      `${item.type === 'volve' ? ' field-drawer-item--volve' : ''}" ` +
+      `data-field-key="${escapeHtml(item.key)}">${escapeHtml(item.name)}</button></li>`).join('');
+  }
+
+  function setFieldDrawerOpen(open) {
+    const drawer = el('field-drawer');
+    const toggle = el('field-drawer-toggle');
+    if (drawer === null) {
+      return;
+    }
+    drawer.classList.toggle('open', open);
+    drawer.setAttribute('aria-hidden', open ? 'false' : 'true');
+    if (toggle !== null) {
+      toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    }
+    if (open) {
+      const filter = el('field-drawer-filter');
+      if (filter !== null && typeof filter.focus === 'function') {
+        filter.focus();
+      }
+    }
+  }
+
+  function closeFieldDrawer() {
+    setFieldDrawerOpen(false);
+  }
+
+  function toggleFieldDrawer() {
+    const drawer = el('field-drawer');
+    if (drawer === null) {
+      return;
+    }
+    setFieldDrawerOpen(!drawer.classList.contains('open'));
+  }
+
+  function selectFieldEntry(entry) {
+    if (entry === undefined || entry === null) {
+      return;
+    }
+    if (entry.layer && typeof entry.layer.getBounds === 'function') {
+      try {
+        map.flyToBounds(entry.layer.getBounds(), {
+          padding: [FIELD_FLY_PADDING, FIELD_FLY_PADDING],
+          maxZoom: FIELD_FLY_MAX_ZOOM
+        });
+      } catch (error) {
+        console.warn('Перелёт к месторождению SODIR не выполнен', error);
+      }
+      if (typeof entry.layer.openPopup === 'function') {
+        entry.layer.openPopup();
+      }
+    }
+    selectSodirObject('field', entry.properties, entry.layer);
+  }
+
+  function selectVolve() {
+    const bounds = computeCluster(volveWells);
+    if (bounds.isValid()) {
+      try {
+        map.flyToBounds(bounds, {
+          padding: [FIELD_FLY_PADDING, FIELD_FLY_PADDING],
+          maxZoom: VOLVE_FLY_MAX_ZOOM
+        });
+      } catch (error) {
+        console.warn('Перелёт к месторождению Volve не выполнен', error);
+      }
+    }
+    activateTab('card');
+    openPanel();
+    const best = pickTopProducingWell(volveWells);
+    if (best !== null) {
+      selectWell(best);
+    }
+  }
+
+  function selectFieldByKey(key) {
+    const entry = drawerEntries.find((item) => item.key === key);
+    if (entry === undefined) {
+      return;
+    }
+    closeFieldDrawer();
+    if (entry.type === 'volve') {
+      selectVolve();
+      return;
+    }
+    selectFieldEntry(entry.entry);
+  }
+
+  function initFieldDrawer() {
+    const drawer = el('field-drawer');
+    const toggle = el('field-drawer-toggle');
+    const filter = el('field-drawer-filter');
+    const list = el('field-drawer-list');
+    const close = el('field-drawer-close');
+
+    // Панель и кнопка лежат поверх карты — не даём кликам/скроллу уходить в Leaflet.
+    if (L.DomEvent && typeof L.DomEvent.disableClickPropagation === 'function') {
+      if (drawer !== null) {
+        L.DomEvent.disableClickPropagation(drawer);
+        L.DomEvent.disableScrollPropagation(drawer);
+      }
+      if (toggle !== null) {
+        L.DomEvent.disableClickPropagation(toggle);
+      }
+    }
+
+    if (toggle !== null) {
+      toggle.addEventListener('click', toggleFieldDrawer);
+    }
+    if (close !== null) {
+      close.addEventListener('click', closeFieldDrawer);
+    }
+    if (filter !== null) {
+      filter.addEventListener('input', () => renderFieldDrawer(filter.value));
+    }
+    if (list !== null) {
+      list.addEventListener('click', (event) => {
+        const target = event.target;
+        const button = target && typeof target.closest === 'function'
+          ? target.closest('[data-field-key]')
+          : null;
+        if (button === null) {
+          return;
+        }
+        selectFieldByKey(button.getAttribute('data-field-key'));
+      });
+    }
+
+    refreshFieldDrawer();
+  }
+
+  // ------------------------------------------------------------------
+  // AI-ассистент (RAG-чат по описаниям месторождений)
+  // ------------------------------------------------------------------
+
+  function scrollChatToBottom() {
+    const messages = el('chat-messages');
+    if (messages !== null) {
+      messages.scrollTop = messages.scrollHeight;
+    }
+  }
+
+  function appendChatMessage(role, text) {
+    const container = el('chat-messages');
+    if (container === null) {
+      return null;
+    }
+    const wrapper = document.createElement('div');
+    wrapper.className = `chat-msg chat-msg-${role}`;
+    const bubble = document.createElement('div');
+    bubble.className = 'chat-bubble';
+    // textContent исключает внедрение HTML из ответа модели или вопроса.
+    bubble.textContent = text;
+    wrapper.appendChild(bubble);
+    container.appendChild(wrapper);
+    scrollChatToBottom();
+    return { wrapper, bubble };
+  }
+
+  function formatSource(source) {
+    if (!source || typeof source !== 'object') {
+      return '';
+    }
+    const label = [source.fieldName, source.heading]
+      .filter((part) => typeof part === 'string' && part.length > 0)
+      .join(' / ');
+    const score = typeof source.score === 'number' ? source.score.toFixed(2) : '';
+    if (label.length === 0) {
+      return score ? `Источник (${score})` : 'Источник';
+    }
+    return score ? `${label} (${score})` : label;
+  }
+
+  function appendSources(wrapper, sources) {
+    if (!Array.isArray(sources) || sources.length === 0) {
+      return;
+    }
+    const list = document.createElement('ul');
+    list.className = 'chat-sources';
+    for (const source of sources) {
+      const text = formatSource(source);
+      if (!text) {
+        continue;
+      }
+      const item = document.createElement('li');
+      item.textContent = text;
+      list.appendChild(item);
+    }
+    if (list.childElementCount > 0) {
+      wrapper.appendChild(list);
+      scrollChatToBottom();
+    }
+  }
+
+  function loadChatHistory() {
+    try {
+      const raw = sessionStorage.getItem(CHAT_SESSION_KEY);
+      if (!raw) {
+        return [];
+      }
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) {
+        return [];
+      }
+      return parsed
+        .filter((item) => item && typeof item === 'object' && typeof item.role === 'string')
+        .map((item) => ({
+          role: item.role === 'user' ? 'user' : 'assistant',
+          text: typeof item.text === 'string' ? item.text : '',
+          sources: Array.isArray(item.sources) ? item.sources : null,
+          pending: item.pending === true,
+          error: item.error === true
+        }));
+    } catch (error) {
+      return [];
+    }
+  }
+
+  function persistChatHistory() {
+    try {
+      sessionStorage.setItem(CHAT_SESSION_KEY, JSON.stringify(chatHistory));
+    } catch (error) {
+      // sessionStorage недоступен (приватный режим / переполнение) — просто пропускаем.
+    }
+  }
+
+  // Оставляем в истории только поля, нужные для показа источников.
+  function compactSources(sources) {
+    if (!Array.isArray(sources)) {
+      return null;
+    }
+    const compact = [];
+    for (const source of sources) {
+      if (!source || typeof source !== 'object') {
+        continue;
+      }
+      compact.push({
+        fieldName: typeof source.fieldName === 'string' ? source.fieldName : undefined,
+        heading: typeof source.heading === 'string' ? source.heading : undefined,
+        score: typeof source.score === 'number' ? source.score : undefined
+      });
+    }
+    return compact.length > 0 ? compact : null;
+  }
+
+  // Рендер восстановленного из sessionStorage сообщения (с источниками).
+  function renderStoredChatMessage(message) {
+    const container = el('chat-messages');
+    if (container === null) {
+      return;
+    }
+    const wrapper = document.createElement('div');
+    wrapper.className = `chat-msg chat-msg-${message.role}`;
+    const bubble = document.createElement('div');
+    bubble.className = 'chat-bubble';
+    if (message.role === 'assistant' && message.pending) {
+      bubble.classList.add('chat-error');
+      bubble.textContent = CHAT_PENDING_RESTORED_TEXT;
+    } else {
+      bubble.textContent = message.text;
+      if (message.error) {
+        bubble.classList.add('chat-error');
+      }
+    }
+    wrapper.appendChild(bubble);
+    if (message.role === 'assistant' && Array.isArray(message.sources) && message.sources.length > 0) {
+      appendSources(wrapper, message.sources);
+    }
+    container.appendChild(wrapper);
+  }
+
+  async function askQuestion(question, options) {
+    const text = String(question || '').trim();
+    if (text.length === 0 || chatPending) {
+      return;
+    }
+    const opts = options || {};
+    const input = el('chat-input');
+    if (input !== null) {
+      input.value = '';
+    }
+
+    // Вопрос и pending-ответ сразу пишем в историю и sessionStorage, чтобы при
+    // переходе на другую страницу разговор не потерялся.
+    chatHistory.push({ role: 'user', text: text });
+    appendChatMessage('user', text);
+    const assistantMessage = { role: 'assistant', text: CHAT_PENDING_TEXT, pending: true, sources: null };
+    chatHistory.push(assistantMessage);
+    persistChatHistory();
+
+    const assistant = appendChatMessage('assistant', CHAT_PENDING_TEXT);
+    if (assistant === null) {
+      return;
+    }
+    assistant.bubble.classList.add('chat-pending');
+
+    chatPending = true;
+    const sendButton = el('chat-send');
+    if (sendButton !== null) {
+      sendButton.disabled = true;
+    }
+
+    try {
+      const payload = { question: text };
+      if (typeof opts.field === 'string' && opts.field.trim().length > 0) {
+        payload.field = opts.field.trim();
+      }
+      const response = await postJson(ASK_ENDPOINT, payload);
+      assistant.bubble.classList.remove('chat-pending');
+      const answer = response && typeof response.answer === 'string' && response.answer.trim().length > 0
+        ? response.answer
+        : 'Модель не вернула ответ.';
+      const sources = response ? compactSources(response.sources) : null;
+      assistant.bubble.textContent = answer;
+      appendSources(assistant.wrapper, sources);
+
+      assistantMessage.text = answer;
+      assistantMessage.pending = false;
+      assistantMessage.sources = sources;
+      persistChatHistory();
+    } catch (error) {
+      assistant.bubble.classList.remove('chat-pending');
+      assistant.bubble.classList.add('chat-error');
+      const errorText = 'Не удалось получить ответ: ' + (error && error.message ? error.message : error);
+      assistant.bubble.textContent = errorText;
+      assistantMessage.text = errorText;
+      assistantMessage.pending = false;
+      assistantMessage.error = true;
+      persistChatHistory();
+    } finally {
+      chatPending = false;
+      if (sendButton !== null) {
+        sendButton.disabled = false;
+      }
+      scrollChatToBottom();
+    }
+  }
+
+  function renderPromptChips(prompts) {
+    const container = el('chat-prompts');
+    if (container === null) {
+      return;
+    }
+    container.innerHTML = prompts
+      .filter((prompt) => typeof prompt === 'string' && prompt.trim().length > 0)
+      .map((prompt) => `<button type="button" class="chat-chip" data-prompt="${escapeHtml(prompt)}">${escapeHtml(prompt)}</button>`)
+      .join('');
+  }
+
+  async function loadPrompts() {
+    try {
+      const prompts = await fetchJson(PROMPTS_URL);
+      renderPromptChips(Array.isArray(prompts) ? prompts : []);
+    } catch (error) {
+      console.warn('Стартовые вопросы AI-ассистента не загружены', error);
+    }
+  }
+
+  function initChat() {
+    const form = el('chat-form');
+    const input = el('chat-input');
+    const prompts = el('chat-prompts');
+
+    if (form !== null) {
+      form.addEventListener('submit', (event) => {
+        event.preventDefault();
+        if (input !== null) {
+          askQuestion(input.value);
+        }
+      });
+    }
+
+    if (input !== null) {
+      input.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' && !event.shiftKey) {
+          event.preventDefault();
+          askQuestion(input.value);
+        }
+      });
+    }
+
+    if (prompts !== null) {
+      prompts.addEventListener('click', (event) => {
+        const target = event.target;
+        const chip = target && typeof target.closest === 'function'
+          ? target.closest('.chat-chip')
+          : null;
+        if (chip === null) {
+          return;
+        }
+        const prompt = chip.getAttribute('data-prompt');
+        if (prompt) {
+          if (input !== null) {
+            input.value = prompt;
+          }
+          askQuestion(prompt);
+        }
+      });
+    }
+
+    chatHistory = loadChatHistory();
+    if (chatHistory.length === 0) {
+      appendChatMessage('assistant', CHAT_GREETING);
+    } else {
+      for (const message of chatHistory) {
+        renderStoredChatMessage(message);
+      }
+      scrollChatToBottom();
+    }
+    loadPrompts();
+  }
+
+  function currentObjectPrompt() {
+    if (selectedWell !== null) {
+      // Скважины в базе — только Volve: в Qdrant отчёты лежат с field_name «VOLVE»,
+      // поэтому фильтр передаётся ровно в этом регистре. Без него в выдачу попадают
+      // документы чужих месторождений (например, BRAGE), где упомянуты скважины Volve.
+      return {
+        text: `Расскажи о скважине ${selectedWell.name} и разработке месторождения Volve.`,
+        field: 'VOLVE'
+      };
+    }
+    if (selectedSodir !== null) {
+      const props = selectedSodir.properties || {};
+      if (selectedSodir.type === 'field') {
+        return {
+          text: `Расскажи о месторождении ${props.fieldName || ''} и его разработке.`,
+          field: props.fieldName || undefined
+        };
+      }
+      const fieldPart = props.fieldName ? ` на месторождении ${props.fieldName}` : '';
+      return {
+        text: `Расскажи о стволе ${props.wellboreName || ''}${fieldPart}.`,
+        field: props.fieldName || undefined
+      };
+    }
+    return null;
+  }
+
+  function askAiAboutObject() {
+    const prompt = currentObjectPrompt();
+    if (prompt === null) {
+      return;
+    }
+    activateTab('ai');
+    openPanel();
+    const input = el('chat-input');
+    if (input !== null) {
+      input.value = prompt.text;
+    }
+    askQuestion(prompt.text, { field: prompt.field });
+  }
+
+  // Вопрос о месторождении из попапа карты SODIR: тот же путь, что и у кнопки
+  // «Спросить AI об объекте», но имя поля приходит из data-атрибута кнопки.
+  function askAiAboutField(fieldName) {
+    const name = String(fieldName || '').trim();
+    if (name.length === 0) {
+      return;
+    }
+    if (map && typeof map.closePopup === 'function') {
+      map.closePopup();
+    }
+    const question = `Расскажи о месторождении ${name} и его разработке.`;
+    activateTab('ai');
+    openPanel();
+    const input = el('chat-input');
+    if (input !== null) {
+      input.value = question;
+    }
+    askQuestion(question, { field: name });
+  }
+
+  // Делегированный обработчик кнопок «Спросить у AI ассистента» в попапах
+  // месторождений: попапы Leaflet создаются динамически, поэтому ловим клик
+  // на уровне документа, а имя поля читаем из data-ask-field.
+  function initSodirPopupAskAi() {
+    if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') {
+      return;
+    }
+    document.addEventListener('click', (event) => {
+      const target = event && event.target;
+      const button = target && typeof target.closest === 'function'
+        ? target.closest('.popup-ask-ai-btn')
+        : null;
+      if (button === null) {
+        return;
+      }
+      if (typeof event.preventDefault === 'function') {
+        event.preventDefault();
+      }
+      askAiAboutField(button.getAttribute('data-ask-field'));
+    });
   }
 
   function showLoadError(error) {
@@ -1476,6 +2524,10 @@
       'Не удалось загрузить скважины: ' + (error && error.message ? error.message : error);
     el('panel-error').hidden = false;
     showPanelSkeleton(false);
+    setCardEmpty(false);
+    setChartVisible(false);
+    setAskButtonVisible(false);
+    activateTab('card');
     openPanel();
   }
 
@@ -1487,9 +2539,30 @@
     }
 
     map = L.map('map');
-    map.setView(INTRO_CENTER, INTRO_ZOOM);
+    const savedMapState = readMapState();
+    if (savedMapState !== null) {
+      // Возврат на вкладку «Карта»: восстанавливаем сохранённый центр/зум.
+      map.setView(savedMapState.center, savedMapState.zoom);
+    } else {
+      map.setView(INTRO_CENTER, INTRO_ZOOM);
+    }
+    map.on('moveend', saveMapState);
     // Данные скрыты до конца вводного полёта — ставим до добавления первого слоя.
     hideMapData();
+
+    initSidebar();
+    initFieldDrawer();
+    initChat();
+    initSodirPopupAskAi();
+    // Десктоп: сайдбар виден всегда; на мобильном нижний лист стартует свёрнутым,
+    // чтобы автовыбор с подгоном куста над панелью сработал как раньше.
+    if (!isMobileLayout()) {
+      el('panel').classList.add('open');
+      el('panel').setAttribute('aria-hidden', 'false');
+    }
+
+    // Восстановление выбранного объекта (скважина / поле / ствол) — по мере загрузки.
+    pendingSelection = readSelection();
 
     map.createPane(TRAJECTORY_PANE);
     const pane = map.getPane(TRAJECTORY_PANE);
@@ -1521,6 +2594,13 @@
     const fieldPane = map.getPane(FIELD_PANE);
     if (fieldPane) {
       fieldPane.style.zIndex = FIELD_PANE_Z_INDEX;
+    }
+
+    // Пейн стволов SODIR — выше полигонов, ниже подписей/траекторий Volve.
+    map.createPane(SODIR_WELLBORE_PANE);
+    const wellborePane = map.getPane(SODIR_WELLBORE_PANE);
+    if (wellborePane) {
+      wellborePane.style.zIndex = SODIR_WELLBORE_PANE_Z_INDEX;
     }
 
     const baseLayer = L.tileLayer(TILE_URL, {
@@ -1568,8 +2648,12 @@
     // Список скважин: пункт выбирает скважину тем же механизмом, что клик по карте.
     // Только скважины с валидными координатами: без устья на карте выбирать нечего.
     orderedWells = located;
+    volveWells = located;
     renderWellList();
     bindWellList();
+
+    wellsDataReady = true;
+    tryResolvePendingSelection();
 
     if (loadError !== null || list.length === 0) {
       // Ошибка загрузки — без анимации: сразу финальный вид и сообщение об ошибке.
@@ -1590,10 +2674,17 @@
     map.on('zoomend', syncZoomLayers);
     syncZoomLayers();
 
-    if (prefersReducedMotion() || sessionStorage.getItem(INTRO_SESSION_KEY)) {
-      // Повторный визит в сессии или просьба «меньше движения»: сразу финальный вид,
-      // данные проявляются тем же fade-in, но без полёта; автовыбор — сразу после этого.
-      applyFinalView(located);
+    const skipIntro = prefersReducedMotion() ||
+      Boolean(sessionStorage.getItem(INTRO_SESSION_KEY)) ||
+      savedMapState !== null;
+
+    if (skipIntro) {
+      // Повторный визит, возврат на вкладку «Карта» или просьба «меньше движения»:
+      // без вводного полёта; сохранённый вид уже применён выше.
+      if (savedMapState === null) {
+        applyFinalView(located);
+      }
+      map.invalidateSize();
       revealMapData();
       drawTrajectoriesCascade(list);
       requestAutoSelect(located);
@@ -1614,6 +2705,22 @@
   window.addEventListener('resize', () => {
     if (chart) {
       chart.resize();
+    }
+    if (map) {
+      map.invalidateSize();
+    }
+    syncPanelToggle();
+  });
+
+  // Возврат на вкладку «Карта» (в т.ч. из bfcache) — пересчитываем размер карты.
+  window.addEventListener('pageshow', () => {
+    if (map) {
+      map.invalidateSize();
+    }
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && map) {
+      map.invalidateSize();
     }
   });
 

@@ -45,18 +45,22 @@ namespace GeoPulse.AI
         /// <summary>Ищет ближайшие чанки и опционально фильтрует по имени месторождения/ключевому слову.</summary>
         /// <param name="query">Поисковый запрос.</param>
         /// <param name="topK">Число результатов.</param>
-        /// <param name="fieldName">Точное имя месторождения (payload field_name) для фильтра.</param>
+        /// <param name="fieldName">
+        /// Имя месторождения (payload <c>field_name</c>) для фильтра; регистр не важен —
+        /// см. <see cref="QdrantFieldFilter"/> («Volve» находит «VOLVE»).
+        /// </param>
         /// <param name="scoreThreshold">
         /// Порог близости: чанки с меньшим score отбрасываются, чтобы в контекст LLM не попадали
-        /// нерелевантные фрагменты. Значение по умолчанию 0.55; <c>null</c> — взять из конфигурации
-        /// (<c>AI:Search:ScoreThreshold</c>).
+        /// нерелевантные фрагменты. Значение по умолчанию 0.48 (баланс: <c>bge-m3</c> сохраняет
+        /// кросс-языковые совпадения, но шумные чанки со score ~0.45 отсекаются); <c>null</c> —
+        /// взять из конфигурации (<c>AI:Search:ScoreThreshold</c>).
         /// </param>
         /// <param name="cancellationToken">Токен отмены.</param>
         public async Task<IReadOnlyList<DocumentSearchResult>> SearchAsync(
             string query,
             int topK = 5,
             string? fieldName = null,
-            float? scoreThreshold = 0.55f,
+            float? scoreThreshold = 0.48f,
             CancellationToken cancellationToken = default)
         {
             await _initializer.EnsureAsync(cancellationToken);
@@ -65,19 +69,7 @@ namespace GeoPulse.AI
             var vector = embedding[0].Vector.ToArray();
             var threshold = scoreThreshold ?? _searchOptions.ScoreThreshold;
 
-            Filter? filter = null;
-            if (!string.IsNullOrWhiteSpace(fieldName))
-            {
-                filter = new Filter();
-                filter.Must.Add(new Condition
-                {
-                    Field = new FieldCondition
-                    {
-                        Key = "field_name",
-                        Match = new Match { Keyword = fieldName }
-                    }
-                });
-            }
+            var filter = QdrantFieldFilter.Create(fieldName);
 
             var scored = await _client.QueryAsync(
                 _options.Collection,

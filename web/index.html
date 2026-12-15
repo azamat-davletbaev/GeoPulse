@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>GeoPulse — карта скважин Volve</title>
+  <title>GeoPulse — интерактивная карта и AI-аналитика Норвежского шельфа</title>
   <!-- Стили и библиотеки — только локальные vendor-файлы (web/vendor/): Leaflet (карта),
        ECharts (графики), Inter (шрифт подключается в style.css). Внешних CDN нет:
        единственные сетевые запросы страницы — тайлы карты Esri. -->
@@ -19,7 +19,7 @@
         <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 22a7 7 0 0 0 7-7c0-2-1-3.9-3-5.5s-3.5-4-4-6.5c-.5 2.5-2 4.9-4 6.5C6 11.1 5 13 5 15a7 7 0 0 0 7 7z"/></svg>
         <span class="brand-name">GeoPulse</span>
       </a>
-      <span class="subtitle">Месторождение Volve — интерактивная карта скважин</span>
+      <span class="subtitle">Интерактивная карта и AI-аналитика Норвежского шельфа</span>
     </div>
     <nav class="topnav" aria-label="Основная навигация">
       <a href="/">Карта</a>
@@ -29,45 +29,99 @@
     </nav>
   </header>
 
-  <!-- Класс data-pending стоит в разметке: панели слоёв рождаются прозрачными
+  <!-- Рабочая область на весь экран: карта слева/в центре, сайдбар справа.
+       Класс data-pending стоит в разметке: панели слоёв рождаются прозрачными
        (без анимации «проявление → исчезновение»), а app.js снимает его после
        вводного полёта — данные проявляются fade-in 400 мс (style.css). -->
-  <main id="map" class="data-pending" aria-label="Карта скважин"></main>
+  <div class="workspace">
+    <main id="map" class="data-pending" aria-label="Карта скважин">
+      <!-- Сворачиваемый левый сайдбар месторождений (по умолчанию свёрнут). -->
+      <button id="field-drawer-toggle" type="button" class="field-drawer-toggle"
+              aria-controls="field-drawer" aria-expanded="false">Месторождения</button>
+      <aside id="field-drawer" class="field-drawer" aria-label="Список месторождений" aria-hidden="true">
+        <div class="field-drawer-head">
+          <span class="field-drawer-title">Месторождения</span>
+          <button id="field-drawer-close" type="button" class="field-drawer-close" aria-label="Закрыть список">&times;</button>
+        </div>
+        <div class="field-drawer-filter-wrap">
+          <input id="field-drawer-filter" class="field-drawer-filter" type="search" autocomplete="off"
+                 placeholder="Фильтр по названию..." aria-label="Фильтр месторождений">
+        </div>
+        <ul id="field-drawer-list" class="field-drawer-list"></ul>
+      </aside>
+    </main>
 
-  <!-- Переключатели слоёв SODIR (лицензии и контуры месторождений). По умолчанию
-       выключены: карта Volve остаётся чистой, пока пользователь не включит слой. -->
-  <div class="sodir-layers" role="group" aria-label="Слои SODIR">
-    <label class="sodir-layer-label">
-      <input type="checkbox" id="toggle-licences">
-      <span><i class="sodir-swatch sodir-swatch-licence" aria-hidden="true"></i>Лицензии SODIR</span>
-    </label>
-    <label class="sodir-layer-label">
-      <input type="checkbox" id="toggle-fields">
-      <span><i class="sodir-swatch sodir-swatch-field" aria-hidden="true"></i>Месторождения SODIR</span>
-    </label>
+    <!-- Переключатели слоёв SODIR. Лицензии, месторождения и стволы включены
+         по умолчанию; состояния сохраняются в sessionStorage. -->
+    <div class="sodir-layers" role="group" aria-label="Слои SODIR">
+      <label class="sodir-layer-label">
+        <input type="checkbox" id="toggle-licences" checked>
+        <span><i class="sodir-swatch sodir-swatch-licence" aria-hidden="true"></i>Лицензии SODIR</span>
+      </label>
+      <label class="sodir-layer-label">
+        <input type="checkbox" id="toggle-fields" checked>
+        <span><i class="sodir-swatch sodir-swatch-field" aria-hidden="true"></i>Месторождения SODIR</span>
+      </label>
+      <label class="sodir-layer-label">
+        <input type="checkbox" id="toggle-wellbores" checked>
+        <span><i class="sodir-swatch sodir-swatch-wellbore" aria-hidden="true"></i>Скважины SODIR</span>
+      </label>
+    </div>
+
+    <aside id="panel" class="panel" aria-hidden="true" aria-label="Карточка объекта и AI-ассистент">
+      <div class="panel-head">
+        <div class="panel-tabs" role="tablist" aria-label="Разделы панели">
+          <button id="tab-card" type="button" class="panel-tab" role="tab"
+                  aria-selected="false" aria-controls="tab-card-pane">Карточка</button>
+          <button id="tab-ai" type="button" class="panel-tab active" role="tab"
+                  aria-selected="true" aria-controls="tab-ai-pane">AI-ассистент</button>
+        </div>
+        <button id="panel-close" type="button" class="panel-close" aria-label="Закрыть панель">&times;</button>
+      </div>
+      <div class="panel-content">
+        <section id="tab-card-pane" class="panel-pane" role="tabpanel" aria-labelledby="tab-card" hidden>
+          <div class="panel-scroll">
+            <div class="panel-card-head">
+              <h2 id="panel-title" class="panel-title"></h2>
+              <button id="ask-ai" type="button" class="button panel-ask" hidden>Спросить AI об объекте</button>
+            </div>
+            <div id="card-empty" class="card-empty">
+              Выберите скважину или объект SODIR на карте или через поиск — здесь появится карточка
+              с графиком добычи и метриками.
+            </div>
+            <div id="chart-block" class="panel-body" hidden>
+              <div id="chart" class="panel-chart"></div>
+              <div id="chart-skeleton" class="skeleton panel-chart-skeleton"></div>
+            </div>
+            <p id="panel-error" class="panel-error" hidden></p>
+            <!-- Сводка скважины Volve: те же поля, что были в попапе Leaflet. -->
+            <section id="well-summary" class="well-summary" hidden></section>
+            <!-- Детали выбранного объекта SODIR (поле или ствол). -->
+            <section id="sodir-details" class="sodir-details" hidden></section>
+            <!-- Список всех скважин Volve: устья куста не разлепляются на рабочих зумах. -->
+            <section class="panel-list-block">
+              <h3 class="panel-section-title">Скважины</h3>
+              <ul id="well-list" class="well-list"></ul>
+            </section>
+          </div>
+        </section>
+        <section id="tab-ai-pane" class="panel-pane" role="tabpanel" aria-labelledby="tab-ai">
+          <div id="chat-messages" class="chat-messages" aria-live="polite"></div>
+          <div class="chat-composer">
+            <div id="chat-prompts" class="chat-prompts"></div>
+            <form id="chat-form" class="chat-form">
+              <textarea id="chat-input" class="chat-input" rows="2"
+                        placeholder="Спросите об объектах, лицензиях и добыче..." aria-label="Вопрос AI-ассистенту"></textarea>
+              <button id="chat-send" type="submit" class="button chat-send">Отправить</button>
+            </form>
+          </div>
+        </section>
+      </div>
+    </aside>
   </div>
 
-  <aside id="panel" class="panel" aria-hidden="true" aria-label="Скважина: график и сводка">
-    <div class="panel-head">
-      <h2 id="panel-title"></h2>
-      <button id="panel-close" type="button" aria-label="Закрыть панель">&times;</button>
-    </div>
-    <!-- Панель скроллится целиком: график, сводка и список скважин не влезают в экран. -->
-    <div class="panel-scroll">
-      <div class="panel-body">
-        <div id="chart" class="panel-chart"></div>
-        <div id="chart-skeleton" class="skeleton panel-chart-skeleton"></div>
-      </div>
-      <p id="panel-error" class="panel-error" hidden></p>
-      <!-- Сводка скважины: те же поля, что были в попапе Leaflet. -->
-      <section id="well-summary" class="well-summary" hidden></section>
-      <!-- Список всех скважин: устья куста не разлепляются на рабочих зумах. -->
-      <section class="panel-list-block">
-        <h3 class="panel-section-title">Скважины</h3>
-        <ul id="well-list" class="well-list"></ul>
-      </section>
-    </div>
-  </aside>
+  <!-- Мобильная кнопка открытия панели (скрыта на десктопе). -->
+  <button id="panel-toggle" type="button" class="panel-toggle" aria-label="Открыть AI-ассистента" hidden>AI-ассистент</button>
 
   <script src="/vendor/leaflet/leaflet.js"></script>
   <script src="/vendor/echarts.min.js"></script>

@@ -10,17 +10,20 @@ namespace GeoPulse.AI
         /// <summary>Ищет ближайшие чанки и опционально фильтрует по имени месторождения/ключевому слову.</summary>
         /// <param name="query">Поисковый запрос.</param>
         /// <param name="topK">Число результатов.</param>
-        /// <param name="fieldName">Точное имя месторождения (payload field_name) для фильтра.</param>
+        /// <param name="fieldName">
+        /// Имя месторождения (payload <c>field_name</c>) для фильтра; регистр не важен
+        /// («Volve» находит «VOLVE»).
+        /// </param>
         /// <param name="scoreThreshold">
-        /// Порог близости: чанки с меньшим score отбрасываются. <c>null</c> — взять из конфигурации
-        /// (<c>AI:Search:ScoreThreshold</c>).
+        /// Порог близости: чанки с меньшим score отбрасываются. Значение по умолчанию 0.48;
+        /// <c>null</c> — взять из конфигурации (<c>AI:Search:ScoreThreshold</c>).
         /// </param>
         /// <param name="cancellationToken">Токен отмены.</param>
         Task<IReadOnlyList<DocumentSearchResult>> SearchAsync(
             string query,
             int topK = 5,
             string? fieldName = null,
-            float? scoreThreshold = 0.55f,
+            float? scoreThreshold = 0.48f,
             CancellationToken cancellationToken = default);
     }
 }
