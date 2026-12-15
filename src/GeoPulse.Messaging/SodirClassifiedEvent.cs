@@ -14,6 +14,18 @@ namespace GeoPulse.Messaging
         /// <summary>Событие sodir.field.description.</summary>
         FieldDescription,
 
+        /// <summary>Событие sodir.field (справочник месторождения).</summary>
+        Field,
+
+        /// <summary>Событие sodir.licence (справочник лицензии).</summary>
+        Licence,
+
+        /// <summary>Событие sodir.wellbore.formation.top (литостратиграфия ствола).</summary>
+        WellboreFormationTop,
+
+        /// <summary>Событие report.document (чанк текстового отчёта Volve для RAG).</summary>
+        ReportDocument,
+
         /// <summary>Сообщение не распознано и подлежит отбраковке в DLQ.</summary>
         Invalid
     }
@@ -27,10 +39,14 @@ namespace GeoPulse.Messaging
         SodirWellboreData? Wellbore,
         SodirFieldProductionMonthlyData? FieldProductionMonthly,
         SodirFieldDescriptionData? FieldDescription,
+        SodirFieldData? Field,
+        SodirLicenceData? Licence,
+        SodirWellboreFormationTopData? FormationTop,
+        ReportDocumentData? ReportDocument,
         string? Error)
     {
         /// <summary>Нераспознанное сообщение с причиной отбраковки из <see cref="DlqReasons"/>.</summary>
         public static SodirClassifiedEvent Invalid(string reason) =>
-            new(SodirMessageKind.Invalid, null, null, null, reason);
+            new(SodirMessageKind.Invalid, null, null, null, null, null, null, null, reason);
     }
 }

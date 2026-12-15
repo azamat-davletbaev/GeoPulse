@@ -19,7 +19,7 @@ namespace GeoPulse.AI
     /// keyword-фильтр по payload (например, точное имя месторождения). Для keyword-
     /// условия используется payload full-text/индекс на <c>content</c>.
     /// </summary>
-    public sealed class DocumentSearchService
+    public sealed class DocumentSearchService : IDocumentSearchService
     {
         private readonly QdrantClient _client;
         private readonly IEmbeddingGenerator<string, Embedding<float>> _embedder;

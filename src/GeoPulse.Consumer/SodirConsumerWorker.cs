@@ -129,8 +129,33 @@ namespace GeoPulse.Consumer
                                 break;
                             }
 
+                        case SodirMessageKind.Field:
+                            {
+                                await UpsertFieldAsync(db, classification.Field!);
+                                counters.Fields++;
+                                consumer.Commit(result);
+                                break;
+                            }
+
+                        case SodirMessageKind.Licence:
+                            {
+                                await UpsertLicenceAsync(db, classification.Licence!);
+                                counters.Licences++;
+                                consumer.Commit(result);
+                                break;
+                            }
+
+                        case SodirMessageKind.WellboreFormationTop:
+                            {
+                                await UpsertFormationTopAsync(db, classification.FormationTop!);
+                                counters.FormationTops++;
+                                consumer.Commit(result);
+                                break;
+                            }
+
                         case SodirMessageKind.FieldProductionMonthly:
                         case SodirMessageKind.FieldDescription:
+                        case SodirMessageKind.ReportDocument:
                             {
                                 // Пишется в ClickHouse/Qdrant силами CHIngest — здесь только подтверждаем.
                                 consumer.Commit(result);
@@ -162,8 +187,8 @@ namespace GeoPulse.Consumer
                 _dlq.Flush(TimeSpan.FromSeconds(10));
 
                 _logger.LogInformation(
-                    "SodirConsumer завершён: получено {Received}, стволов {Wellbores}, в DLQ {Dlq}",
-                    counters.Received, counters.Wellbores, counters.ToDlq);
+                    "SodirConsumer завершён: получено {Received}, стволов {Wellbores}, месторождений {Fields}, лицензий {Licences}, горизонтов {FormationTops}, в DLQ {Dlq}",
+                    counters.Received, counters.Wellbores, counters.Fields, counters.Licences, counters.FormationTops, counters.ToDlq);
             }
         }
 
@@ -243,6 +268,115 @@ namespace GeoPulse.Consumer
                 Text("@p23", wellbore.DrillingFacility));
         }
 
+        /// <summary>Апсерт месторождения по уникальному ключу npdid_field.</summary>
+        private static async Task UpsertFieldAsync(CoreDbContext db, SodirFieldData field)
+        {
+            const string sql =
+                "INSERT INTO sodir_fields (" +
+                "npdid_field, field_name, company_long_name, current_activity_status, discovery_wellbore_name, " +
+                "discovery_wellbore_completion_date, main_area, owner_kind, owner_name, main_supply_base, hc_type, " +
+                "npdid_owner, npdid_wellbore, npdid_company, fact_page_url, fact_map_url, date_updated, date_updated_max, date_sync_npd) VALUES (" +
+                "@p0,@p1,@p2,@p3,@p4,@p5,@p6,@p7,@p8,@p9,@p10,@p11,@p12,@p13,@p14,@p15,@p16,@p17,@p18) " +
+                "ON CONFLICT (npdid_field) DO UPDATE SET " +
+                "field_name = EXCLUDED.field_name, company_long_name = EXCLUDED.company_long_name, " +
+                "current_activity_status = EXCLUDED.current_activity_status, discovery_wellbore_name = EXCLUDED.discovery_wellbore_name, " +
+                "discovery_wellbore_completion_date = EXCLUDED.discovery_wellbore_completion_date, main_area = EXCLUDED.main_area, " +
+                "owner_kind = EXCLUDED.owner_kind, owner_name = EXCLUDED.owner_name, main_supply_base = EXCLUDED.main_supply_base, " +
+                "hc_type = EXCLUDED.hc_type, npdid_owner = EXCLUDED.npdid_owner, npdid_wellbore = EXCLUDED.npdid_wellbore, " +
+                "npdid_company = EXCLUDED.npdid_company, fact_page_url = EXCLUDED.fact_page_url, fact_map_url = EXCLUDED.fact_map_url, " +
+                "date_updated = EXCLUDED.date_updated, date_updated_max = EXCLUDED.date_updated_max, date_sync_npd = EXCLUDED.date_sync_npd";
+
+            await db.Database.ExecuteSqlRawAsync(sql,
+                new NpgsqlParameter("@p0", NpgsqlDbType.Integer) { Value = field.NpdidField },
+                Text("@p1", field.FieldName),
+                Text("@p2", field.CompanyLongName),
+                Text("@p3", field.CurrentActivityStatus),
+                Text("@p4", field.DiscoveryWellboreName),
+                Date("@p5", field.DiscoveryWellboreCompletionDate),
+                Text("@p6", field.MainArea),
+                Text("@p7", field.OwnerKind),
+                Text("@p8", field.OwnerName),
+                Text("@p9", field.MainSupplyBase),
+                Text("@p10", field.HcType),
+                Int("@p11", field.NpdidOwner),
+                Int("@p12", field.NpdidWellbore),
+                Int("@p13", field.NpdidCompany),
+                Text("@p14", field.FactPageUrl),
+                Text("@p15", field.FactMapUrl),
+                Date("@p16", field.DateUpdated),
+                Date("@p17", field.DateUpdatedMax),
+                Date("@p18", field.DateSyncNpd));
+        }
+
+        /// <summary>Апсерт лицензии по уникальному ключу npdid_licence.</summary>
+        private static async Task UpsertLicenceAsync(CoreDbContext db, SodirLicenceData licence)
+        {
+            const string sql =
+                "INSERT INTO sodir_licences (" +
+                "npdid_licence, name, licensing_activity_name, main_area, status, stratigraphical, date_granted, date_valid_to, " +
+                "original_area, current_area, phase_current, partition_from, npdid_partition_from, addit_area_to, " +
+                "npdid_addit_area_to, fact_page_url, fact_map_url, date_updated, date_updated_max, date_sync_npd) VALUES (" +
+                "@p0,@p1,@p2,@p3,@p4,@p5,@p6,@p7,@p8,@p9,@p10,@p11,@p12,@p13,@p14,@p15,@p16,@p17,@p18,@p19) " +
+                "ON CONFLICT (npdid_licence) DO UPDATE SET " +
+                "name = EXCLUDED.name, licensing_activity_name = EXCLUDED.licensing_activity_name, main_area = EXCLUDED.main_area, " +
+                "status = EXCLUDED.status, stratigraphical = EXCLUDED.stratigraphical, date_granted = EXCLUDED.date_granted, " +
+                "date_valid_to = EXCLUDED.date_valid_to, original_area = EXCLUDED.original_area, current_area = EXCLUDED.current_area, " +
+                "phase_current = EXCLUDED.phase_current, partition_from = EXCLUDED.partition_from, " +
+                "npdid_partition_from = EXCLUDED.npdid_partition_from, addit_area_to = EXCLUDED.addit_area_to, " +
+                "npdid_addit_area_to = EXCLUDED.npdid_addit_area_to, fact_page_url = EXCLUDED.fact_page_url, " +
+                "fact_map_url = EXCLUDED.fact_map_url, date_updated = EXCLUDED.date_updated, " +
+                "date_updated_max = EXCLUDED.date_updated_max, date_sync_npd = EXCLUDED.date_sync_npd";
+
+            await db.Database.ExecuteSqlRawAsync(sql,
+                new NpgsqlParameter("@p0", NpgsqlDbType.Integer) { Value = licence.NpdidLicence },
+                Text("@p1", licence.Name),
+                Text("@p2", licence.LicensingActivityName),
+                Text("@p3", licence.MainArea),
+                Text("@p4", licence.Status),
+                Text("@p5", licence.Stratigraphical),
+                Date("@p6", licence.DateGranted),
+                Date("@p7", licence.DateValidTo),
+                Double("@p8", licence.OriginalArea),
+                Double("@p9", licence.CurrentArea),
+                Text("@p10", licence.PhaseCurrent),
+                Text("@p11", licence.PartitionFrom),
+                Int("@p12", licence.NpdidPartitionFrom),
+                Text("@p13", licence.AdditAreaTo),
+                Int("@p14", licence.NpdidAdditAreaTo),
+                Text("@p15", licence.FactPageUrl),
+                Text("@p16", licence.FactMapUrl),
+                Date("@p17", licence.DateUpdated),
+                Date("@p18", licence.DateUpdatedMax),
+                Date("@p19", licence.DateSyncNpd));
+        }
+
+        /// <summary>Апсерт горизонта по композитному ключу (ствол, кровля, подошва, имя).</summary>
+        private static async Task UpsertFormationTopAsync(CoreDbContext db, SodirWellboreFormationTopData top)
+        {
+            const string sql =
+                "INSERT INTO sodir_wellbore_formation_tops (" +
+                "npd_well_bore_code, wellbore_name, top_depth, bottom_depth, name, level, parent_name, " +
+                "npdid_litho_strat, npdid_litho_strat_parent, wellbore_updated_date, date_sync_npd) VALUES (" +
+                "@p0,@p1,@p2,@p3,@p4,@p5,@p6,@p7,@p8,@p9,@p10) " +
+                "ON CONFLICT (npd_well_bore_code, top_depth, bottom_depth, name) DO UPDATE SET " +
+                "wellbore_name = EXCLUDED.wellbore_name, level = EXCLUDED.level, parent_name = EXCLUDED.parent_name, " +
+                "npdid_litho_strat = EXCLUDED.npdid_litho_strat, npdid_litho_strat_parent = EXCLUDED.npdid_litho_strat_parent, " +
+                "wellbore_updated_date = EXCLUDED.wellbore_updated_date, date_sync_npd = EXCLUDED.date_sync_npd";
+
+            await db.Database.ExecuteSqlRawAsync(sql,
+                new NpgsqlParameter("@p0", NpgsqlDbType.Integer) { Value = top.NpdWellBoreCode },
+                Text("@p1", top.WellboreName),
+                Double("@p2", top.TopDepth),
+                Double("@p3", top.BottomDepth),
+                Text("@p4", top.UnitName),
+                Text("@p5", top.UnitLevel),
+                Text("@p6", top.ParentUnitName),
+                Int("@p7", top.NpdidLithoStrat),
+                Int("@p8", top.NpdidLithoStratParent),
+                Date("@p9", top.WellboreUpdatedDate),
+                Date("@p10", top.DateSyncNpd));
+        }
+
         private static NpgsqlParameter Text(string name, string? value) =>
             new(name, NpgsqlDbType.Text) { Value = (object?)value ?? DBNull.Value };
 
@@ -252,10 +386,16 @@ namespace GeoPulse.Consumer
         private static NpgsqlParameter Date(string name, DateOnly? value) =>
             new(name, NpgsqlDbType.Date) { Value = (object?)value ?? DBNull.Value };
 
+        private static NpgsqlParameter Int(string name, int? value) =>
+            new(name, NpgsqlDbType.Integer) { Value = (object?)value ?? DBNull.Value };
+
         private sealed class Counters
         {
             public long Received;
             public long Wellbores;
+            public long Fields;
+            public long Licences;
+            public long FormationTops;
             public long ToDlq;
         }
     }

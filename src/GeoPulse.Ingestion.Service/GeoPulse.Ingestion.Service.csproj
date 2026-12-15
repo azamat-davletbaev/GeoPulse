@@ -16,6 +16,8 @@
     <PackageReference Include="ExcelDataReader" Version="3.9.0" />
     <PackageReference Include="ExcelDataReader.DataSet" Version="3.9.0" />
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.14" />
+    <!-- Извлечение текста из PDF-отчётов Volve (Discovery_report.pdf, Well Summary *.pdf) для RAG. -->
+    <PackageReference Include="PdfPig" Version="0.1.16" />
   </ItemGroup>
 
   <ItemGroup>

@@ -357,7 +357,7 @@ sudo du -sh /var/lib/docker/containers/*/*-json.log | sort -h | tail -5
 | `postgres` | `256m` | БД небольшая: ~15 тыс. строк добычи плюс справочники | `OOMKilled: true` в `docker inspect`; `restart: unless-stopped` поднимает контейнер заново |
 | `kafka` | `768m` | JVM heap ограничен отдельно: `KAFKA_HEAP_OPTS=-Xmx384m` | то же: `OOMKilled`, затем перезапуск |
 | `clickhouse` | `1536m` | плюс `ulimits.nofile` 262144; изнутри ограничен `max_server_memory_usage` 1.4 ГиБ (потолок cgroup выше внутреннего лимита — запас на page cache) | то же: `OOMKilled`, затем перезапуск |
-| `qdrant` | `450m` | векторное хранилище RAG: коллекция `geopulse_docs` (768 измерений, Cosine) | то же: `OOMKilled`, затем перезапуск |
+| `qdrant` | `450m` | векторное хранилище RAG: коллекция `geopulse_docs` (1024 измерения, Cosine) | то же: `OOMKilled`, затем перезапуск |
 | `consumer` | `256m` | .NET-сервис, читает Kafka и пишет в PostgreSQL | то же: `OOMKilled`, затем перезапуск |
 | `chingest` | `256m` | .NET-сервис, пишет в ClickHouse и Qdrant | то же: `OOMKilled`, затем перезапуск |
 | `webapi` | `256m` | .NET-сервис, healthcheck `/health` каждые 10 с | то же: `OOMKilled`, затем перезапуск |

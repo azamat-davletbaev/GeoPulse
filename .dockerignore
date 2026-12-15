@@ -14,3 +14,6 @@ data/Volve_Well_technical_data/*
 # Данные SODIR для GeoPulse.Ingestion.Service (CSV-датасеты, контур --source sodir).
 !data/sodir/
 !data/sodir/**
+# Отчёты Volve для RAG (контур --source reports): PDF о месторождении и Well Summary.
+!data/volve_reports/
+!data/volve_reports/**

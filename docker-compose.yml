@@ -16,7 +16,8 @@
 # Ingestion (Volve + SODIR) — разовый импорт, профиль "init" (в `up -d` не входит):
 #     docker compose --profile init run --rm ingestion                  # Volve (по умолчанию)
 #     docker compose --profile init run --rm ingestion --source sodir   # SODIR
-#     docker compose --profile init run --rm ingestion --source all     # оба контура
+#     docker compose --profile init run --rm ingestion --source reports # отчёты Volve для RAG
+#     docker compose --profile init run --rm ingestion --source all     # Volve + SODIR
 # Тот же сервис можно запустить с хоста (датасеты лежат в data/):
 #     dotnet run --project src/GeoPulse.Ingestion.Service -- --source all
 # Топики production-daily и sodir-ingest создаёт сам consumer/chingest при старте (ADR-015),
@@ -65,7 +66,7 @@ services:
       retries: 10
       start_period: 10s
 
-  # Векторное хранилище для RAG (коллекция geopulse_docs, 768 dims).
+  # Векторное хранилище для RAG (коллекция geopulse_docs, 1024 dims).
   # Локально публикуем оба порта: 6333 — HTTP (UI/отладка), 6334 — gRPC (клиент .NET).
   qdrant:
     image: qdrant/qdrant:latest
@@ -89,8 +90,8 @@ services:
   # Локальные LLM/эмбеддинги (Ollama, ROCm). Профиль "local-ai" — по умолчанию НЕ стартует:
   #   docker compose --profile local-ai up -d ollama
   #   docker compose exec ollama ollama pull qwen3:8b
-  #   docker compose exec ollama ollama pull nomic-embed-text
-  # Qwen3 и nomic-embed-text работают через OpenAI-совместимый endpoint /v1.
+  #   docker compose exec ollama ollama pull bge-m3
+  # Qwen3 и bge-m3 (мультиязычные эмбеддинги, 1024 dims) работают через OpenAI-совместимый endpoint /v1.
   ollama:
     image: ollama/ollama:rocm
     container_name: geopulse-ollama
@@ -204,8 +205,8 @@ services:
       Qdrant__Collection: geopulse_docs
       AI__Embedding__Endpoint: http://ollama:11434/v1
       AI__Embedding__ApiKey: ollama
-      AI__Embedding__Model: nomic-embed-text
-      AI__Embedding__Dimensions: "768"
+      AI__Embedding__Model: bge-m3
+      AI__Embedding__Dimensions: "1024"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
@@ -242,8 +243,8 @@ services:
       AI__Chat__Model: qwen3:8b
       AI__Embedding__Endpoint: http://ollama:11434/v1
       AI__Embedding__ApiKey: ollama
-      AI__Embedding__Model: nomic-embed-text
-      AI__Embedding__Dimensions: "768"
+      AI__Embedding__Model: bge-m3
+      AI__Embedding__Dimensions: "1024"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:

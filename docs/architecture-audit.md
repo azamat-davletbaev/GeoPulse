@@ -111,7 +111,7 @@ DDL создаётся `ClickHouseSchema.EnsureAsync` из кода (отдел�
 
 ### Qdrant (`geopulse_docs`)
 
-- Коллекция **768 измерений**, метрика `Cosine`, payload full-text индекс на `content`.
+- Коллекция **1024 измерения** (мультиязычная модель `bge-m3`), метрика `Cosine`, payload full-text индекс на `content`. При несовпадении размерности существующей коллекции с `AI:Embedding:Dimensions` `QdrantCollectionInitializer` логирует warning и пересоздаёт коллекцию (после чего требуется переиндексация).
 - PointId — **детерминированный UUID v5-like** (`DeterministicPointId.FromString`) от `"{fldNpdidField}:{heading}:{chunkIndex}"` → повторная индексация перезаписывает ту же точку (идемпотентно). `source_ref` продублирован в payload.
 - Payload: `source_type="field_description"`, `field_name`, `well_name`, `heading`, `content`, `source_ref`.
 
@@ -140,9 +140,9 @@ DDL создаётся `ClickHouseSchema.EnsureAsync` из кода (отдел�
 ### 4.2 RAG (`/api/documents/*`)
 
 - Стек: `Microsoft.Extensions.AI` (`IChatClient`, `IEmbeddingGenerator<string, Embedding<float>>`) через OpenAI-совместимые endpoint'ы + `Qdrant.Client` (gRPC 6334).
-- **Локально** — Ollama (`qwen3:8b` чат, `nomic-embed-text` 768d эмбеддинги), профиль `local-ai` (ROCm, `/dev/kfd`+`/dev/dri`). **Прод** — DeepSeek (`deepseek-chat` чат, `deepseek-embedding` эмбеддинги, настраиваемый `AI:Embedding:*`).
+- **Локально** — Ollama (`qwen3:8b` чат, `bge-m3` 1024d эмбеддинги), профиль `local-ai` (ROCm, `/dev/kfd`+`/dev/dri`). **Прод** — DeepSeek (`deepseek-chat` чат) + настраиваемый OpenAI-совместимый embedding (`AI:Embedding:*`, по умолчанию `bge-m3`, 1024 измерения).
 - `GET /api/documents/search?q=&field=&top=` — гибридный поиск: вектор + keyword-фильтр по `field_name`, `scoreThreshold=0.55` (из `AI:Search`).
-- `POST /api/documents/ask` — RAG: контекст из top-5 чанков → системный промпт «отвечай только по контексту» → `IChatClient`; при недоступности чат-модели — 503.
+- `POST /api/documents/ask` — RAG: контекст из top-5 чанков → системный промпт «только по контексту, без внешних знаний» → `IChatClient`; при недоступности чат-модели — 503. **Guardrail от галлюцинаций**: если поиск вернул 0 чанков выше `ScoreThreshold`, `IChatClient` не вызывается вовсе — сразу 200 с детерминированным русским ответом об отсутствии релевантных материалов и пустым `sources`.
 - Чанкер `TextChunker`: по словам, 1800 символов, перекрытие 200; коллекция создаётся лениво (`QdrantCollectionInitializer`, потокобезопасно, с SemaphoreSlim).
 
 ---
@@ -201,7 +201,7 @@ DDL создаётся `ClickHouseSchema.EnsureAsync` из кода (отдел�
 7. **`null→0` в ClickHouse** — семантика «нет данных» теряется (осознанно, ADR/features), но `days_count = count()` строк, а не дней с добычей.
 8. **`/api/Analytics/monthly` принимает и `wellId`, и `wellCode`** — устаревший контракт, миграция на `wellCode` отложена (ADR-013).
 9. **Тип скважины = мода `WELL_TYPE`** без детерминированного `ThenBy` при равенстве; сопоставление траекторий по имени каталога может молча не сработать для расходящихся имён.
-10. **Эмбеддинги DeepSeek на 768d зашиты** — при смене провайдера/модели с иной размерностью коллекция Qdrant разъедется с векторами (нет валидации размерности).
+10. **Смена embedding-модели требует переиндексации** — размерность берётся из `AI:Embedding:Dimensions`, `QdrantCollectionInitializer` сверяет её с существующей коллекцией и пересоздаёт коллекцию при несовпадении (с warning в логе), но векторы после пересоздания нужно залить заново (`--source sodir` / `--source reports`).
 
 **Производительность/надёжность.**
 11. **Ingestion — только one-shot** (`profile: init`): нет инкрементальной/плановой загрузки; переимпорт — полный реплей (идемпотентно, но без «дельты»).

@@ -340,7 +340,7 @@ ENGINE = ReplacingMergeTree ORDER BY (npd_information_carrier, year, month)
 | --- | --- | --- |
 | PostgreSQL `sodir_wellbores` | справочник стволов (development + exploration): имя, оператор, лицензия, поле, статус, TVD/MD, глубина воды, координаты WGS84 | `npd_well_bore_code` (уникальный) |
 | ClickHouse `gp.field_production_monthly` | помесячная добыча по information carrier: нефть/NGL/конденсат/OE/вода (млн Sm³), газ (млрд Sm³) | `(npd_information_carrier, year, month)` |
-| Qdrant `geopulse_docs` | чанки описаний месторождений из `field_description.csv` (и будущие PDF/XML-отчёты), вектор 768d | `source_ref` в payload, PointId = UUID от `source_ref` |
+| Qdrant `geopulse_docs` | чанки описаний месторождений из `field_description.csv` (и будущие PDF/XML-отчёты), вектор 1024d (`bge-m3`) | `source_ref` в payload, PointId = UUID от `source_ref` |
 
 Маппинг колонок (фактические заголовки CSV):
 

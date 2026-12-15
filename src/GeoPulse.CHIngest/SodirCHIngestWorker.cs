@@ -167,8 +167,12 @@ namespace GeoPulse.CHIngest
             switch (classification.Kind)
             {
                 case SodirMessageKind.Wellbore:
+                case SodirMessageKind.Field:
+                case SodirMessageKind.Licence:
+                case SodirMessageKind.WellboreFormationTop:
                     {
-                        // Справочник стволов пишет SodirConsumer в PostgreSQL — здесь только подтверждаем.
+                        // Справочники (стволы/месторождения/лицензии/горизонты) пишет SodirConsumer
+                        // в PostgreSQL — здесь только подтверждаем.
                         await FlushAsync(session, cancellationToken);
                         session.Consumer.Commit(result);
                         break;
@@ -204,6 +208,30 @@ namespace GeoPulse.CHIngest
                                 "Qdrant: не удалось проиндексировать описание поля {Field}/{Heading}",
                                 classification.FieldDescription?.FieldName,
                                 classification.FieldDescription?.Heading);
+                        }
+
+                        session.Consumer.Commit(result);
+                        break;
+                    }
+
+                case SodirMessageKind.ReportDocument:
+                    {
+                        await FlushAsync(session, cancellationToken);
+
+                        try
+                        {
+                            var indexed = await _indexer.IndexReportDocumentAsync(
+                                classification.ReportDocument!, cancellationToken);
+                            session.Counters.Indexed += indexed;
+                        }
+                        catch (Exception ex)
+                        {
+                            // Qdrant/эмбеддер могут быть недоступны — не блокируем конвейер:
+                            // повторный импорт переиндексирует идемпотентно (детерминированный PointId).
+                            _logger.LogError(
+                                ex,
+                                "Qdrant: не удалось проиндексировать чанк отчёта {SourceRef}",
+                                classification.ReportDocument?.SourceRef);
                         }
 
                         session.Consumer.Commit(result);

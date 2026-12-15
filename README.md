@@ -16,7 +16,7 @@ GeoPulse — демонстрационная веб-система монито
 - **ClickHouse.Client**, **Confluent.Kafka**, **ExcelDataReader**, **ClosedXML**, **Swashbuckle**
 - **CatBoost** (офлайн-обучение в Python) → **ONNX** + **Microsoft.ML.OnnxRuntime** (инференс в .NET) — гибридный прогноз добычи (Арпс+ВНФ + ML)
 - **Leaflet** + **ECharts** — карта и графики (локальные vendor-файлы, без CDN)
-- **Qdrant** + **Microsoft.Extensions.AI** — векторный поиск и RAG по описаниям месторождений SODIR; локально Ollama (`qwen3:8b`, `nomic-embed-text`, профиль `local-ai`, ROCm), в проде DeepSeek + OpenAI-совместимый embedding
+- **Qdrant** + **Microsoft.Extensions.AI** — векторный поиск и RAG по описаниям месторождений SODIR; локально Ollama (`qwen3:8b`, `bge-m3`, профиль `local-ai`, ROCm), в проде DeepSeek + OpenAI-совместимый embedding
 - **Docker Compose**, **Caddy 2.8** (авто-HTTPS), **GitHub Actions** (CI/CD, образы в ghcr.io)
 
 ## Возможности
@@ -41,7 +41,7 @@ Volve:  Excel + WITSML-текст ──▶ Ingestion.Service (--source volve) �
 SODIR:  data/sodir/*.csv ──▶ Ingestion.Service (--source sodir) ──▶ Kafka "sodir-ingest"
                                             ├─▶ SodirConsumerWorker ──▶ PostgreSQL sodir_wellbores
                                             └─▶ SodirCHIngestWorker ──▶ ClickHouse gp.field_production_monthly
-                                                                  └─▶ Qdrant geopulse_docs (768d)
+                                                                  └─▶ Qdrant geopulse_docs (1024d)
 
 ClickHouse gp.production_daily (FINAL) ──▶ WebAPI (помесячная агрегация на лету)
 PostgreSQL public.* ──▶ WebAPI ──▶ web/ (Leaflet + ECharts) ──▶ Caddy
@@ -62,7 +62,7 @@ dotnet run --project src/GeoPulse.Ingestion.Service -- --source all    # оба 
 ```
 
 Локальные LLM/эмбеддинги для RAG (Ollama, ROCm) запускаются отдельным профилем:
-`docker compose --profile local-ai up -d ollama` и затем `ollama pull qwen3:8b` / `ollama pull nomic-embed-text`.
+`docker compose --profile local-ai up -d ollama` и затем `ollama pull qwen3:8b` / `ollama pull bge-m3`.
 
 Приложение: <http://localhost:5146/> (Swagger — `/swagger`, Kafka UI — <http://localhost:8080>).
 

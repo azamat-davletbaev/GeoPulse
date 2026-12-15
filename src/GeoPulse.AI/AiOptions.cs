@@ -17,8 +17,9 @@ namespace GeoPulse.AI
     }
 
     /// <summary>
-    /// Настройки генератора эмбеддингов (секция AI:Embedding). Локально — Ollama
-    /// (nomic-embed-text, 768), в проде — настраиваемый OpenAI-совместимый endpoint.
+    /// Настройки генератора эмбеддингов (секция AI:Embedding). Модель по умолчанию —
+    /// мультиязычная bge-m3 (1024), одинаково работающая с русскими запросами и
+    /// англоязычными отчётами; в проде — настраиваемый OpenAI-совместимый endpoint.
     /// </summary>
     public sealed class AiEmbeddingOptions
     {
@@ -29,10 +30,13 @@ namespace GeoPulse.AI
         public string ApiKey { get; set; } = "ollama";
 
         /// <summary>Имя модели эмбеддингов.</summary>
-        public string Model { get; set; } = "nomic-embed-text";
+        public string Model { get; set; } = "bge-m3";
 
-        /// <summary>Размерность вектора (должна совпадать с коллекцией Qdrant).</summary>
-        public int Dimensions { get; set; } = 768;
+        /// <summary>
+        /// Размерность вектора (должна совпадать с коллекцией Qdrant); при несовпадении
+        /// <see cref="QdrantCollectionInitializer"/> пересоздаёт коллекцию под это значение.
+        /// </summary>
+        public int Dimensions { get; set; } = 1024;
     }
 
     /// <summary>

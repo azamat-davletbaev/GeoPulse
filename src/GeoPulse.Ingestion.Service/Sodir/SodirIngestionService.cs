@@ -35,6 +35,9 @@ namespace GeoPulse.Ingestion.Service.Sodir
             var wellboreExploration = ResolvePath("Sodir:WellboreExploration");
             var fieldProduction = ResolvePath("Sodir:FieldProductionMonthly");
             var fieldDescription = ResolvePath("Sodir:FieldDescription");
+            var field = ResolvePath("Sodir:Field");
+            var licence = ResolvePath("Sodir:Licence");
+            var formationTop = ResolvePath("Sodir:WellboreFormationTop");
 
             using var producer = new ProducerBuilder<string, string>(
                 new ProducerConfig { BootstrapServers = bootstrapServers }).Build();
@@ -45,15 +48,22 @@ namespace GeoPulse.Ingestion.Service.Sodir
             PublishWellbores(producer, topic, wellboreExploration, "exploration", counters, cancellationToken);
             PublishFieldProduction(producer, topic, fieldProduction, counters);
             PublishFieldDescriptions(producer, topic, fieldDescription, counters);
+            PublishFields(producer, topic, field, counters);
+            PublishLicences(producer, topic, licence, counters);
+            PublishWellboreFormationTops(producer, topic, formationTop, counters);
 
             producer.Flush(TimeSpan.FromSeconds(30));
 
             _logger.LogInformation(
-                "SODIR опубликовано в {Topic}: стволов {Wellbores}, помесячной добычи {Monthly}, описаний {Descriptions}",
+                "SODIR опубликовано в {Topic}: стволов {Wellbores}, помесячной добычи {Monthly}, описаний {Descriptions}, " +
+                "месторождений {Fields}, лицензий {Licences}, горизонтов {FormationTops}",
                 topic,
                 counters.Wellbores,
                 counters.Monthly,
-                counters.Descriptions);
+                counters.Descriptions,
+                counters.Fields,
+                counters.Licences,
+                counters.FormationTops);
 
             return Task.CompletedTask;
         }
@@ -133,6 +143,79 @@ namespace GeoPulse.Ingestion.Service.Sodir
             _logger.LogInformation("SODIR описания месторождений: опубликовано {Count}", count);
         }
 
+        private void PublishFields(
+            IProducer<string, string> producer,
+            string topic,
+            string? path,
+            Counters counters)
+        {
+            if (path is null)
+            {
+                return;
+            }
+
+            var table = CsvTable.Load(path);
+            var count = 0;
+            foreach (var field in SodirParsers.ParseFields(table))
+            {
+                Publish(producer, topic, field.NpdidField.ToString(CultureInfo.InvariantCulture),
+                    new SodirFieldEvent { Data = field });
+                count++;
+            }
+
+            counters.Fields += count;
+            _logger.LogInformation("SODIR месторождения: опубликовано {Count}", count);
+        }
+
+        private void PublishLicences(
+            IProducer<string, string> producer,
+            string topic,
+            string? path,
+            Counters counters)
+        {
+            if (path is null)
+            {
+                return;
+            }
+
+            var table = CsvTable.Load(path);
+            var count = 0;
+            foreach (var licence in SodirParsers.ParseLicences(table))
+            {
+                Publish(producer, topic, licence.NpdidLicence.ToString(CultureInfo.InvariantCulture),
+                    new SodirLicenceEvent { Data = licence });
+                count++;
+            }
+
+            counters.Licences += count;
+            _logger.LogInformation("SODIR лицензии: опубликовано {Count}", count);
+        }
+
+        private void PublishWellboreFormationTops(
+            IProducer<string, string> producer,
+            string topic,
+            string? path,
+            Counters counters)
+        {
+            if (path is null)
+            {
+                return;
+            }
+
+            var table = CsvTable.Load(path);
+            var count = 0;
+            foreach (var formationTop in SodirParsers.ParseWellboreFormationTops(table))
+            {
+                // Ключ — код ствола: все горизонты одного ствола идут в одну партицию.
+                Publish(producer, topic, formationTop.NpdWellBoreCode.ToString(CultureInfo.InvariantCulture),
+                    new SodirWellboreFormationTopEvent { Data = formationTop });
+                count++;
+            }
+
+            counters.FormationTops += count;
+            _logger.LogInformation("SODIR горизонты стволов: опубликовано {Count}", count);
+        }
+
         private void Publish<T>(IProducer<string, string> producer, string topic, string key, T evt)
         {
             var value = JsonSerializer.Serialize(evt, MessagingJson.Options);
@@ -169,6 +252,9 @@ namespace GeoPulse.Ingestion.Service.Sodir
             public int Wellbores;
             public int Monthly;
             public int Descriptions;
+            public int Fields;
+            public int Licences;
+            public int FormationTops;
         }
     }
 }

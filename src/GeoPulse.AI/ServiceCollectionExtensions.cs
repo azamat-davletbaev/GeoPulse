@@ -46,6 +46,9 @@ namespace GeoPulse.AI
             services.AddSingleton<QdrantCollectionInitializer>();
             services.AddSingleton<DocumentIndexer>();
             services.AddSingleton<DocumentSearchService>();
+            // Интерфейсная регистрация (тот же singleton) — точка подмены поиска
+            // в тестах RAG-эндпоинта и при замене векторного хранилища.
+            services.AddSingleton<IDocumentSearchService>(sp => sp.GetRequiredService<DocumentSearchService>());
 
             return services;
         }

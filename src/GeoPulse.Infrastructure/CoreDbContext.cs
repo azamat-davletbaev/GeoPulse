@@ -29,6 +29,15 @@ namespace GeoPulse.Infrastructure
         /// <summary>Справочник стволов SODIR (development + exploration).</summary>
         public DbSet<SodirWellboreEntity> SodirWellbores => Set<SodirWellboreEntity>();
 
+        /// <summary>Справочник месторождений SODIR (field.csv).</summary>
+        public DbSet<SodirFieldEntity> SodirFields => Set<SodirFieldEntity>();
+
+        /// <summary>Справочник лицензий SODIR (licence.csv).</summary>
+        public DbSet<SodirLicenceEntity> SodirLicences => Set<SodirLicenceEntity>();
+
+        /// <summary>Литостратиграфические горизонты стволов SODIR (wellbore_formation_top.csv).</summary>
+        public DbSet<SodirWellboreFormationTopEntity> SodirWellboreFormationTops => Set<SodirWellboreFormationTopEntity>();
+
         /// <inheritdoc />
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
@@ -119,6 +128,55 @@ namespace GeoPulse.Infrastructure
                 builder.Property(wellbore => wellbore.GeodeticDatum).HasMaxLength(50);
                 builder.Property(wellbore => wellbore.MainArea).HasMaxLength(100);
                 builder.Property(wellbore => wellbore.DrillingFacility).HasMaxLength(200);
+            });
+
+            modelBuilder.Entity<SodirFieldEntity>(builder =>
+            {
+                builder.ToTable("sodir_fields");
+                builder.HasKey(field => field.Id);
+                builder.Property(field => field.NpdidField).IsRequired();
+                builder.HasIndex(field => field.NpdidField).IsUnique();
+                builder.Property(field => field.FieldName).HasMaxLength(200).IsRequired();
+                builder.Property(field => field.CompanyLongName).HasMaxLength(200);
+                builder.Property(field => field.CurrentActivityStatus).HasMaxLength(100);
+                builder.Property(field => field.DiscoveryWellboreName).HasMaxLength(100);
+                builder.Property(field => field.MainArea).HasMaxLength(100);
+                builder.Property(field => field.OwnerKind).HasMaxLength(100);
+                builder.Property(field => field.OwnerName).HasMaxLength(200);
+                builder.Property(field => field.MainSupplyBase).HasMaxLength(100);
+                builder.Property(field => field.HcType).HasMaxLength(50);
+                builder.Property(field => field.FactPageUrl).HasMaxLength(300);
+                builder.Property(field => field.FactMapUrl).HasMaxLength(300);
+            });
+
+            modelBuilder.Entity<SodirLicenceEntity>(builder =>
+            {
+                builder.ToTable("sodir_licences");
+                builder.HasKey(licence => licence.Id);
+                builder.Property(licence => licence.NpdidLicence).IsRequired();
+                builder.HasIndex(licence => licence.NpdidLicence).IsUnique();
+                builder.Property(licence => licence.Name).HasMaxLength(50).IsRequired();
+                builder.Property(licence => licence.LicensingActivityName).HasMaxLength(100);
+                builder.Property(licence => licence.MainArea).HasMaxLength(100);
+                builder.Property(licence => licence.Status).HasMaxLength(50);
+                builder.Property(licence => licence.Stratigraphical).HasMaxLength(50);
+                builder.Property(licence => licence.PhaseCurrent).HasMaxLength(100);
+                builder.Property(licence => licence.PartitionFrom).HasMaxLength(50);
+                builder.Property(licence => licence.AdditAreaTo).HasMaxLength(50);
+                builder.Property(licence => licence.FactPageUrl).HasMaxLength(300);
+                builder.Property(licence => licence.FactMapUrl).HasMaxLength(300);
+            });
+
+            modelBuilder.Entity<SodirWellboreFormationTopEntity>(builder =>
+            {
+                builder.ToTable("sodir_wellbore_formation_tops");
+                builder.HasKey(top => top.Id);
+                builder.Property(top => top.WellboreName).HasMaxLength(200).IsRequired();
+                builder.Property(top => top.Name).HasMaxLength(200).IsRequired();
+                builder.Property(top => top.Level).HasMaxLength(50);
+                builder.Property(top => top.ParentName).HasMaxLength(200);
+                // Композитный натуральный ключ: (npd_well_bore_code, top_depth, bottom_depth, name).
+                builder.HasIndex(top => new { top.NpdWellBoreCode, top.TopDepth, top.BottomDepth, top.Name }).IsUnique();
             });
 
             ApplySnakeCaseNames(modelBuilder);

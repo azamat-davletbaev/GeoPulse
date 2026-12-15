@@ -11,6 +11,9 @@ namespace GeoPulse.Ingestion.Service
         /// <summary>Открытые CSV SODIR → Kafka sodir-ingest.</summary>
         Sodir,
 
+        /// <summary>Текстовые отчёты Volve (PDF/TXT) → Kafka sodir-ingest (RAG-чанки report.document).</summary>
+        Reports,
+
         /// <summary>Сначала Volve, затем SODIR.</summary>
         All
     }
@@ -51,9 +54,10 @@ namespace GeoPulse.Ingestion.Service
             {
                 "volve" => IngestionSource.Volve,
                 "sodir" => IngestionSource.Sodir,
+                "reports" => IngestionSource.Reports,
                 "all" => IngestionSource.All,
                 _ => throw new ArgumentException(
-                    $"Неизвестный источник импорта '{value}'. Допустимые значения: volve, sodir, all.",
+                    $"Неизвестный источник импорта '{value}'. Допустимые значения: volve, sodir, reports, all.",
                     nameof(value))
             };
         }
@@ -69,7 +73,7 @@ namespace GeoPulse.Ingestion.Service
                 {
                     if (i + 1 >= args.Count || args[i + 1].StartsWith("--", StringComparison.Ordinal))
                     {
-                        throw new ArgumentException($"Флаг {FlagName} требует значение: volve, sodir или all.");
+                        throw new ArgumentException($"Флаг {FlagName} требует значение: volve, sodir, reports или all.");
                     }
 
                     return args[i + 1];

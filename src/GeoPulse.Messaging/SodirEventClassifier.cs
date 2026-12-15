@@ -43,7 +43,7 @@ namespace GeoPulse.Messaging
                             var evt = JsonSerializer.Deserialize<SodirWellboreEvent>(raw, MessagingJson.Options);
                             return evt?.Data is null
                                 ? SodirClassifiedEvent.Invalid(DlqReasons.MissingData)
-                                : new SodirClassifiedEvent(SodirMessageKind.Wellbore, evt.Data, null, null, null);
+                                : new SodirClassifiedEvent(SodirMessageKind.Wellbore, evt.Data, null, null, null, null, null, null, null);
                         }
                         catch (JsonException)
                         {
@@ -58,7 +58,7 @@ namespace GeoPulse.Messaging
                             var evt = JsonSerializer.Deserialize<SodirFieldProductionMonthlyEvent>(raw, MessagingJson.Options);
                             return evt?.Data is null
                                 ? SodirClassifiedEvent.Invalid(DlqReasons.MissingData)
-                                : new SodirClassifiedEvent(SodirMessageKind.FieldProductionMonthly, null, evt.Data, null, null);
+                                : new SodirClassifiedEvent(SodirMessageKind.FieldProductionMonthly, null, evt.Data, null, null, null, null, null, null);
                         }
                         catch (JsonException)
                         {
@@ -73,11 +73,71 @@ namespace GeoPulse.Messaging
                             var evt = JsonSerializer.Deserialize<SodirFieldDescriptionEvent>(raw, MessagingJson.Options);
                             return evt?.Data is null
                                 ? SodirClassifiedEvent.Invalid(DlqReasons.MissingData)
-                                : new SodirClassifiedEvent(SodirMessageKind.FieldDescription, null, null, evt.Data, null);
+                                : new SodirClassifiedEvent(SodirMessageKind.FieldDescription, null, null, evt.Data, null, null, null, null, null);
                         }
                         catch (JsonException)
                         {
                             return SodirClassifiedEvent.Invalid(DlqReasons.UnparseableSodirFieldDescription);
+                        }
+                    }
+
+                case EventTypes.SodirField:
+                    {
+                        try
+                        {
+                            var evt = JsonSerializer.Deserialize<SodirFieldEvent>(raw, MessagingJson.Options);
+                            return evt?.Data is null
+                                ? SodirClassifiedEvent.Invalid(DlqReasons.MissingData)
+                                : new SodirClassifiedEvent(SodirMessageKind.Field, null, null, null, evt.Data, null, null, null, null);
+                        }
+                        catch (JsonException)
+                        {
+                            return SodirClassifiedEvent.Invalid(DlqReasons.UnparseableSodirField);
+                        }
+                    }
+
+                case EventTypes.SodirLicence:
+                    {
+                        try
+                        {
+                            var evt = JsonSerializer.Deserialize<SodirLicenceEvent>(raw, MessagingJson.Options);
+                            return evt?.Data is null
+                                ? SodirClassifiedEvent.Invalid(DlqReasons.MissingData)
+                                : new SodirClassifiedEvent(SodirMessageKind.Licence, null, null, null, null, evt.Data, null, null, null);
+                        }
+                        catch (JsonException)
+                        {
+                            return SodirClassifiedEvent.Invalid(DlqReasons.UnparseableSodirLicence);
+                        }
+                    }
+
+                case EventTypes.SodirWellboreFormationTop:
+                    {
+                        try
+                        {
+                            var evt = JsonSerializer.Deserialize<SodirWellboreFormationTopEvent>(raw, MessagingJson.Options);
+                            return evt?.Data is null
+                                ? SodirClassifiedEvent.Invalid(DlqReasons.MissingData)
+                                : new SodirClassifiedEvent(SodirMessageKind.WellboreFormationTop, null, null, null, null, null, evt.Data, null, null);
+                        }
+                        catch (JsonException)
+                        {
+                            return SodirClassifiedEvent.Invalid(DlqReasons.UnparseableSodirWellboreFormationTop);
+                        }
+                    }
+
+                case EventTypes.ReportDocument:
+                    {
+                        try
+                        {
+                            var evt = JsonSerializer.Deserialize<ReportDocumentEvent>(raw, MessagingJson.Options);
+                            return evt?.Data is null
+                                ? SodirClassifiedEvent.Invalid(DlqReasons.MissingData)
+                                : new SodirClassifiedEvent(SodirMessageKind.ReportDocument, null, null, null, null, null, null, evt.Data, null);
+                        }
+                        catch (JsonException)
+                        {
+                            return SodirClassifiedEvent.Invalid(DlqReasons.UnparseableReportDocument);
                         }
                     }
 

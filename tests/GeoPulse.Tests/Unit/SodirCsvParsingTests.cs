@@ -112,4 +112,83 @@ public sealed class SodirCsvParsingTests
         Assert.Equal(0.00768, row.GasNetBillSm3);
         Assert.Equal(0.01218, row.OeNetMillSm3);
     }
+
+    [Fact]
+    public void ParseFields_MapsReferenceColumnsAndDates()
+    {
+        var csv =
+            "fldName,cmpLongName,fldCurrentActivitySatus,wlbName,wlbCompletionDate,fldMainArea,fldHcType," +
+            "fldNpdidOwner,fldNpdidField,wlbNpdidWellbore,cmpNpdidCompany,fldDateUpdated,DatesyncNPD\n" +
+            "ALBUSKJELL,ConocoPhillips Skandinavia AS,Approved for production,1/6-1,26.11.1972,North sea," +
+            "GAS/CONDENSATE,38724120,43437,239,2410696,07.05.2026,11.12.2026\n";
+
+        var table = LoadFromString(csv);
+        var fields = SodirParsers.ParseFields(table).ToList();
+
+        var field = Assert.Single(fields);
+        Assert.Equal(43437, field.NpdidField);
+        Assert.Equal("ALBUSKJELL", field.FieldName);
+        Assert.Equal("ConocoPhillips Skandinavia AS", field.CompanyLongName);
+        Assert.Equal("Approved for production", field.CurrentActivityStatus);
+        Assert.Equal("1/6-1", field.DiscoveryWellboreName);
+        Assert.Equal(new DateOnly(1972, 11, 26), field.DiscoveryWellboreCompletionDate);
+        Assert.Equal("North sea", field.MainArea);
+        Assert.Equal("GAS/CONDENSATE", field.HcType);
+        Assert.Equal(38724120, field.NpdidOwner);
+        Assert.Equal(239, field.NpdidWellbore);
+        Assert.Equal(2410696, field.NpdidCompany);
+        Assert.Equal(new DateOnly(2026, 5, 7), field.DateUpdated);
+        Assert.Null(field.OwnerKind);
+    }
+
+    [Fact]
+    public void ParseLicences_MapsReferenceColumnsAndAreas()
+    {
+        var csv =
+            "prlName,prlMainArea,prlStatus,prlStratigraphical,prlDateGranted,prlDateValidTo," +
+            "prlOriginalArea,prlCurrentArea,prlPhaseCurrent,prlNpdidLicence,DatesyncNPD\n" +
+            "001,North sea,ACTIVE,YES OR PARTLY,01.09.1965,01.03.2030,2146,101,PRODUCTION EXTENDED,20756,11.12.2026\n";
+
+        var table = LoadFromString(csv);
+        var licences = SodirParsers.ParseLicences(table).ToList();
+
+        var licence = Assert.Single(licences);
+        Assert.Equal(20756, licence.NpdidLicence);
+        Assert.Equal("001", licence.Name);
+        Assert.Equal("North sea", licence.MainArea);
+        Assert.Equal("ACTIVE", licence.Status);
+        Assert.Equal("YES OR PARTLY", licence.Stratigraphical);
+        Assert.Equal(new DateOnly(1965, 9, 1), licence.DateGranted);
+        Assert.Equal(new DateOnly(2030, 3, 1), licence.DateValidTo);
+        Assert.Equal(2146, licence.OriginalArea);
+        Assert.Equal(101, licence.CurrentArea);
+        Assert.Equal("PRODUCTION EXTENDED", licence.PhaseCurrent);
+        Assert.Null(licence.PartitionFrom);
+    }
+
+    [Fact]
+    public void ParseWellboreFormationTops_RequiresCompositeKey()
+    {
+        var csv =
+            "wlbName,lsuTopDepth,lsuBottomDepth,lsuName,lsuLevel,lsuNameParent,wlbNpdidWellbore," +
+            "lsuNpdidLithoStrat,lsuNpdidLithoStratParent,IsuWellboreUpdatedDate,datesyncNPD\n" +
+            "9/8-1,98,568,NORDLAND GP,GROUP,,145,113,,20.02.2026,11.12.2026\n" +
+            "9/8-1,1597,1625,BLODØKS FM,FORMATION,SHETLAND GP,145,13,143,20.02.2026,11.12.2026\n" +
+            "9/8-1,,,BROKEN FM,FORMATION,,145,9,,20.02.2026,11.12.2026\n";
+
+        var table = LoadFromString(csv);
+        var tops = SodirParsers.ParseWellboreFormationTops(table).ToList();
+
+        // Строка без глубин отбрасывается: композитный ключ неполон.
+        Assert.Equal(2, tops.Count);
+        var first = tops[0];
+        Assert.Equal(145, first.NpdWellBoreCode);
+        Assert.Equal("NORDLAND GP", first.UnitName);
+        Assert.Equal(98, first.TopDepth);
+        Assert.Equal(568, first.BottomDepth);
+        Assert.Equal("GROUP", first.UnitLevel);
+        Assert.Null(first.ParentUnitName);
+        Assert.Equal(new DateOnly(2026, 2, 20), first.WellboreUpdatedDate);
+        Assert.Equal("SHETLAND GP", tops[1].ParentUnitName);
+    }
 }

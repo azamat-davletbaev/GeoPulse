@@ -40,7 +40,7 @@ flowchart LR
     SK --> SCHI[SodirCHIngestWorker<br/>(в CHIngest)]
     SCON -->|"ON CONFLICT DO UPDATE"| SODIR_PG[(PostgreSQL<br/>sodir_wellbores)]
     SCHI -->|"ReplacingMergeTree"| SODIR_CH[(ClickHouse<br/>gp.field_production_monthly)]
-    SCHI -->|"чанкинг + эмбеддинги 768d"| QD[(Qdrant<br/>geopulse_docs)]
+    SCHI -->|"чанкинг + эмбеддинги 1024d"| QD[(Qdrant<br/>geopulse_docs)]
 
     API[GeoPulse.WebAPI] -->|"скважины, суточная добыча, траектории"| PG
     API -->|"RAG /api/documents/*"| QD
@@ -60,7 +60,7 @@ flowchart LR
 | `GeoPulse.WebAPI` | PostgreSQL: `wells`, `well_locations`, `well_trajectory_meta`, `daily_production`, `well_trajectories`; ClickHouse `gp.production_daily FINAL` (помесячные суммы считаются на лету, `GROUP BY well_id, year, month`) | Ничего (read-only); отдаёт статику `web/` (`UseStaticFiles`) и `/swagger` | Единая точка входа для клиента: REST API + раздача фронтенда. |
 | `postgres` (`postgres:17-alpine`) | — | — | Точечные данные, справочники, уникальные ограничения. |
 | `clickhouse` (`clickhouse/clickhouse-server:24.8`) | — | — | Сырые суточные события; помесячная аналитика агрегируется из них на лету. |
-| `qdrant` (`qdrant/qdrant:latest`, gRPC 6334 / HTTP 6333) | — | — | Векторное хранилище RAG: коллекция `geopulse_docs` (768 измерений, Cosine). Только внутренняя сеть, порты наружу не публикуются. |
+| `qdrant` (`qdrant/qdrant:latest`, gRPC 6334 / HTTP 6333) | — | — | Векторное хранилище RAG: коллекция `geopulse_docs` (1024 измерения, Cosine). Только внутренняя сеть, порты наружу не публикуются. |
 | `kafka` (`apache/kafka:4.0.0`, один узел KRaft: `KAFKA_PROCESS_ROLES=broker,controller`) | — | — | Шина между импортом и двумя читателями. |
 | `kafka-ui` (`provectuslabs/kafka-ui:latest`, порт 8080) | — | — | Только локальная разработка (`docker-compose.yml`); в прод-стек не входит. |
 | `caddy` (`caddy:2.8-alpine`) | — | — | Единственный контейнер, смотрящий наружу (80/443): TLS Let's Encrypt для `DOMAIN` плюс резервный вход по `http://{$FALLBACK_IP}`. Проксирует всё на `webapi:5146`. |
@@ -270,7 +270,7 @@ data/sodir/*.csv ─▶ GeoPulse.Ingestion.Service --source sodir (one-shot, pro
                         ├─▶ SodirConsumerWorker (в GeoPulse.Consumer) ─▶ PostgreSQL sodir_wellbores
                         └─▶ SodirCHIngestWorker (в GeoPulse.CHIngest)
                                 ├─▶ ClickHouse gp.field_production_monthly
-                                └─▶ Qdrant geopulse_docs (эмбеддинги 768d)
+                                └─▶ Qdrant geopulse_docs (эмбеддинги 1024d)
 ```
 
 | Элемент | Роль |
@@ -280,8 +280,8 @@ data/sodir/*.csv ─▶ GeoPulse.Ingestion.Service --source sodir (one-shot, pro
 | `SodirCHIngestWorker` | второй hosted service в `GeoPulse.CHIngest`; пишет `gp.field_production_monthly` (`ReplacingMergeTree`), описания чанкует и индексирует в Qdrant |
 | `GeoPulse.AI` | общие AI-абстракции: `IChatClient`, `IEmbeddingGenerator<string, Embedding<float>>` (Microsoft.Extensions.AI, OpenAI-совместимые endpoint'ы), `Qdrant.Client` |
 
-- **Векторное хранилище — Qdrant** (коллекция `geopulse_docs`, 768 dims, payload-индекс на `content`). PointId — детерминированный UUID от `"{fldNpdidField}:{heading}:{chunkIndex}"`, читаемый `source_ref` хранится в payload для идемпотентных upsert.
-- **AI-провайдеры**: локально — Ollama (`qwen3:8b`, `nomic-embed-text`, профиль `local-ai`, ROCm); в проде — DeepSeek (`deepseek-chat`) + настраиваемый OpenAI-совместимый embedding (`AI:Embedding:*`).
+- **Векторное хранилище — Qdrant** (коллекция `geopulse_docs`, 1024 dims — мультиязычная `bge-m3`, payload-индекс на `content`). PointId — детерминированный UUID от `"{fldNpdidField}:{heading}:{chunkIndex}"`, читаемый `source_ref` хранится в payload для идемпотентных upsert.
+- **AI-провайдеры**: локально — Ollama (`qwen3:8b`, `bge-m3`, профиль `local-ai`, ROCm); в проде — DeepSeek (`deepseek-chat`) + настраиваемый OpenAI-совместимый embedding (`AI:Embedding:*`, по умолчанию `bge-m3`, 1024 измерения).
 - **Новые эндпоинты**: `GET /api/documents/search`, `POST /api/documents/ask` (RAG по описаниям месторождений).
 
 Последняя сверка с кодом: 2026-12-14

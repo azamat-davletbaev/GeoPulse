@@ -19,13 +19,40 @@ namespace GeoPulse.WebAPI.Controllers
     [Produces("application/json")]
     public class DocumentsController : ControllerBase
     {
-        private readonly DocumentSearchService _search;
+        /// <summary>
+        /// Детерминированный ответ при пустой выдаче поиска (ни одного чанка выше порога
+        /// релевантности). В этом случае модель не вызывается вовсе, поэтому выдумать
+        /// инциденты, компании или даты она не может.
+        /// </summary>
+        private const string NoRelevantSourcesAnswer =
+            "По вашему запросу в базе документов не найдено релевантных материалов (ниже порога релевантности). " +
+            "Попробуйте переформулировать запрос на английском языке или уточнить месторождение.";
+
+        /// <summary>
+        /// Системный промпт RAG. Написан на английском (строже соблюдается instruction following
+        /// и дешевле по входным токенам), но жёстко требует ответ на русском языке; факты —
+        /// только из блока «Context», внешние знания и выдумывание сущностей запрещены.
+        /// </summary>
+        private const string SystemPrompt =
+            "You are an assistant for oil and gas field documents.\n" +
+            "STRICT RULES (never violate them):\n" +
+            "1. Use ONLY the facts from the Context block below. Outside knowledge, model memory, " +
+            "guesses and assumptions are forbidden.\n" +
+            "2. Never invent or substitute dates, field, well or company names, people names, " +
+            "incidents, events, numbers or units of measurement that are not present in the Context.\n" +
+            "3. If the Context does not contain the answer or the data is insufficient, reply exactly: " +
+            "«В предоставленных материалах этой информации нет» — and, if needed, list what is missing.\n" +
+            "4. Cite sources as [Field/Section] when such labels are present in the Context.\n" +
+            "5. Do not add recommendations, conclusions or opinions that do not follow directly from the Context.\n" +
+            "6. Always answer strictly in Russian, even if the question or the Context is in another language.";
+
+        private readonly IDocumentSearchService _search;
         private readonly IChatClient _chat;
         private readonly ILogger<DocumentsController> _logger;
 
         /// <summary>Конструктор.</summary>
         public DocumentsController(
-            DocumentSearchService search,
+            IDocumentSearchService search,
             IChatClient chat,
             ILogger<DocumentsController> logger)
         {
@@ -87,16 +114,28 @@ namespace GeoPulse.WebAPI.Controllers
                 request.Field,
                 scoreThreshold: null,
                 cancellationToken: cancellationToken);
+
+            // Guardrail против галлюцинаций: при пустой выдаче Qdrant модель НЕ вызывается.
+            // Пустой контекст провоцирует fabricate-ответы (выдуманные инциденты и компании),
+            // поэтому клиент получает детерминированный отказ с пустым списком источников.
+            if (sources.Count == 0)
+            {
+                _logger.LogWarning(
+                    "RAG: по запросу «{Question}» (field: {Field}) нет чанков выше порога релевантности — " +
+                    "IChatClient не вызывается",
+                    request.Question,
+                    string.IsNullOrWhiteSpace(request.Field) ? "<не задано>" : request.Field);
+                return Ok(new AskResponse(NoRelevantSourcesAnswer, Array.Empty<DocumentSearchResult>()));
+            }
+
             var context = string.Join(
                 "\n\n",
                 sources.Select(source => $"[{source.FieldName}/{source.Heading}] {source.Content}"));
 
             var messages = new List<ChatMessage>
             {
-                new(ChatRole.System,
-                    "Ты — помощник по нефтегазовым месторождениям. Отвечай кратко и по-русски, " +
-                    "опираясь ТОЛЬКО на предоставленный контекст. Если ответа в контексте нет — так и скажи."),
-                new(ChatRole.User, $"Контекст:\n{context}\n\nВопрос: {request.Question}")
+                new(ChatRole.System, SystemPrompt),
+                new(ChatRole.User, $"Context:\n{context}\n\nQuestion: {request.Question}")
             };
 
             try

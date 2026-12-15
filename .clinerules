@@ -6,7 +6,7 @@
 
 # AI & RAG Stack
 - Implement all AI/RAG features in pure C# using `Microsoft.Extensions.AI` (`IChatClient`, `IEmbeddingGenerator`) and `Qdrant.Client`.
-- Vector DB is Qdrant only (collection `geopulse_docs`, 768 dimensions); use `QueryAsync` (never obsolete `SearchAsync`).
+- Vector DB is Qdrant only (collection `geopulse_docs`, 1024 dimensions, model `bge-m3`); use `QueryAsync` (never obsolete `SearchAsync`).
 - Do NOT introduce Python scripts for ingestion, chunking, or embedding generation.
 
 # Editing & Token Efficiency

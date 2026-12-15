@@ -1,4 +1,5 @@
 using GeoPulse.Core.Events;
+using GeoPulse.Core.Text;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
 using Qdrant.Client;
@@ -87,6 +88,72 @@ namespace GeoPulse.AI
                 points.Count);
 
             return points.Count;
+        }
+
+        /// <summary>
+        /// Индексирует один чанк текстового отчёта Volve (report.document): считает
+        /// эмбеддинг и делает идемпотентный upsert точки с детерминированным UUID по
+        /// <see cref="ReportDocumentData.SourceRef"/>. Чанкование выполняется на этапе
+        /// импорта, поэтому сюда приходит уже готовый фрагмент.
+        /// </summary>
+        /// <param name="document">Один чанк отчёта с метаданными.</param>
+        /// <param name="cancellationToken">Токен отмены.</param>
+        /// <returns>Число записанных точек (0 или 1).</returns>
+        public async Task<int> IndexReportDocumentAsync(
+            ReportDocumentData document,
+            CancellationToken cancellationToken = default)
+        {
+            if (string.IsNullOrWhiteSpace(document.Content))
+            {
+                return 0;
+            }
+
+            await _initializer.EnsureAsync(cancellationToken);
+
+            // Контекст (месторождение/скважина/заголовок) повышает релевантность эмбеддинга.
+            var context = BuildReportContext(document);
+            var input = string.IsNullOrEmpty(context) ? document.Content : $"{context}\n{document.Content}";
+            var embeddings = await _embedder.GenerateAsync(new[] { input }, cancellationToken: cancellationToken);
+
+            var point = new PointStruct
+            {
+                Id = DeterministicPointId.FromString(document.SourceRef),
+                Vectors = embeddings[0].Vector.ToArray(),
+                Payload =
+                {
+                    ["source_type"] = document.SourceType,
+                    ["field_name"] = document.FieldName,
+                    ["well_name"] = document.WellName,
+                    ["heading"] = document.Heading,
+                    ["content"] = document.Content,
+                    ["source_ref"] = document.SourceRef
+                }
+            };
+
+            await _client.UpsertAsync(_options.Collection, new[] { point }, cancellationToken: cancellationToken);
+
+            return 1;
+        }
+
+        private static string BuildReportContext(ReportDocumentData document)
+        {
+            var parts = new List<string>(3);
+            if (!string.IsNullOrWhiteSpace(document.FieldName))
+            {
+                parts.Add(document.FieldName);
+            }
+
+            if (!string.IsNullOrWhiteSpace(document.WellName))
+            {
+                parts.Add(document.WellName);
+            }
+
+            if (!string.IsNullOrWhiteSpace(document.Heading))
+            {
+                parts.Add(document.Heading);
+            }
+
+            return string.Join(" — ", parts);
         }
     }
 }

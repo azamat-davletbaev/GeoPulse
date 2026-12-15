@@ -108,7 +108,7 @@ services:
       start_period: 10s
     # Порт наружу не публикуем.
 
-  # Векторное хранилище RAG (коллекция geopulse_docs, 768 dims). Только внутренняя сеть:
+  # Векторное хранилище RAG (коллекция geopulse_docs, 1024 dims). Только внутренняя сеть:
   # gRPC 6334 / HTTP 6333 доступны сервисам по имени qdrant.
   qdrant:
     image: qdrant/qdrant:latest
@@ -163,8 +163,8 @@ services:
       Qdrant__Collection: geopulse_docs
       AI__Embedding__Endpoint: ${AI_EMBEDDING_ENDPOINT:-https://api.deepseek.com/v1}
       AI__Embedding__ApiKey: ${AI_EMBEDDING_API_KEY:-}
-      AI__Embedding__Model: ${AI_EMBEDDING_MODEL:-deepseek-embedding}
-      AI__Embedding__Dimensions: "768"
+      AI__Embedding__Model: ${AI_EMBEDDING_MODEL:-bge-m3}
+      AI__Embedding__Dimensions: "1024"
     # Тот же бюджет 256m, что у consumer: пакетная запись в ClickHouse даёт
     # всплески аллокаций — лимит оставляет запас под GC.
     mem_limit: 256m
@@ -196,8 +196,8 @@ services:
       AI__Chat__ApiKey: ${DEEPSEEK_API_KEY:-}
       AI__Embedding__Endpoint: ${AI_EMBEDDING_ENDPOINT:-https://api.deepseek.com/v1}
       AI__Embedding__ApiKey: ${AI_EMBEDDING_API_KEY:-}
-      AI__Embedding__Model: ${AI_EMBEDDING_MODEL:-deepseek-embedding}
-      AI__Embedding__Dimensions: "768"
+      AI__Embedding__Model: ${AI_EMBEDDING_MODEL:-bge-m3}
+      AI__Embedding__Dimensions: "1024"
     # 256m, как у consumer/chingest: запас под GC и JIT в пике — отчёты
     # (xlsx/csv) и агрегаты по добыче собираются в памяти.
     mem_limit: 256m
@@ -243,10 +243,11 @@ services:
     depends_on:
       - webapi
 
-  # Одноразовый импорт данных: docker compose run --rm ingestion [--source volve|sodir|all].
+  # Одноразовый импорт данных: docker compose run --rm ingestion [--source volve|sodir|reports|all].
   # В постоянный состав (docker compose up -d) не входит благодаря профилю "init".
   # По умолчанию — Volve (production-daily); `--source sodir` — SODIR (sodir-ingest),
-  # `--source all` — оба контура последовательно.
+  # `--source reports` — отчёты Volve для RAG (чанки report.document в sodir-ingest),
+  # `--source all` — Volve + SODIR последовательно.
   ingestion:
     image: ghcr.io/${OWNER:-azamat-davletbaev}/geopulse-ingestion:${DOCKER_TAG:-latest}
     profiles: ["init"]

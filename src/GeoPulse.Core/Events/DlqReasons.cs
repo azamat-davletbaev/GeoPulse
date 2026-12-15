@@ -46,6 +46,18 @@ namespace GeoPulse.Core.Events
         /// <summary>Событие sodir.field.description не десериализуется в ожидаемую форму.</summary>
         public const string UnparseableSodirFieldDescription = "unparseable.sodir.field.description";
 
+        /// <summary>Событие sodir.field не десериализуется в ожидаемую форму.</summary>
+        public const string UnparseableSodirField = "unparseable.sodir.field";
+
+        /// <summary>Событие sodir.licence не десериализуется в ожидаемую форму.</summary>
+        public const string UnparseableSodirLicence = "unparseable.sodir.licence";
+
+        /// <summary>Событие sodir.wellbore.formation.top не десериализуется в ожидаемую форму.</summary>
+        public const string UnparseableSodirWellboreFormationTop = "unparseable.sodir.wellbore.formation.top";
+
+        /// <summary>Событие report.document не десериализуется в ожидаемую форму.</summary>
+        public const string UnparseableReportDocument = "unparseable.report.document";
+
         /// <summary>Префикс причины для неизвестного eventType.</summary>
         public const string UnknownEventType = "unknown.eventType";
 

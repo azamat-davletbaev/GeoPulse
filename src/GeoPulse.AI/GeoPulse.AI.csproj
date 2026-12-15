@@ -15,7 +15,7 @@
          Клиент — OpenAI-совместимый (Ollama локально / DeepSeek в проде). -->
     <PackageReference Include="Microsoft.Extensions.AI" Version="10.11.1" />
     <PackageReference Include="Microsoft.Extensions.AI.OpenAI" Version="10.11.1" />
-    <!-- Векторное хранилище: коллекция geopulse_docs (768 dims) + payload full-text индекс. -->
+    <!-- Векторное хранилище: коллекция geopulse_docs (1024 dims) + payload full-text индекс. -->
     <PackageReference Include="Qdrant.Client" Version="1.20.1" />
     <PackageReference Include="Microsoft.Extensions.Configuration.Abstractions" Version="10.0.14" />
     <PackageReference Include="Microsoft.Extensions.Configuration.Binder" Version="10.0.14" />
