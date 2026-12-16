@@ -258,6 +258,13 @@ services:
       # в образ и берутся из appsettings.json; переопределяем только адрес Kafka и топик SODIR.
       Kafka__BootstrapServers: kafka:29092
       Kafka__SodirTopic: sodir-ingest
+    # CSV SODIR и отчёты Volve не запекаются в образ (папки в .gitignore и отсутствуют
+    # в CI-раннерах) — монтируем их с хоста только на чтение. Монтируем именно
+    # подкаталоги, а не весь ./data: иначе запечённые в образ Volve-данные
+    # (Production xlsx + WellWellbore) были бы затёрты неполным ./data на VPS.
+    volumes:
+      - ./data/sodir:/app/data/sodir:ro
+      - ./data/volve_reports:/app/data/volve_reports:ro
     depends_on:
       kafka:
         condition: service_healthy

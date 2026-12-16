@@ -1,7 +1,10 @@
 **/bin/
 **/obj/
 .git/
-docs/
+# Документация в контекст сборки не входит (кроме обзорного документа для RAG,
+# который копируется в образ Ingestion).
+docs/*
+!docs/geopulse-overview.md
 *.md
 # Данные Volve: в контекст сборки попадает только минимальный набор для Ingestion
 # (production xlsx + WellWellbore). Большие/неиспользуемые части (EDM.XML ~275 МБ,
@@ -11,9 +14,6 @@ data/*
 !data/Volve_Well_technical_data/
 data/Volve_Well_technical_data/*
 !data/Volve_Well_technical_data/WellWellbore/
-# Данные SODIR для GeoPulse.Ingestion.Service (CSV-датасеты, контур --source sodir).
-!data/sodir/
-!data/sodir/**
-# Отчёты Volve для RAG (контур --source reports): PDF о месторождении и Well Summary.
-!data/volve_reports/
-!data/volve_reports/**
+# data/sodir и data/volve_reports в контекст сборки не входят: они не запекаются в образ
+# (в .gitignore и отсутствуют в CI-раннерах), а монтируются в прод-контейнер ingestion
+# только на чтение (docker-compose.prod.yml). Исключение экономит ~200 МБ контекста.

@@ -30,14 +30,14 @@ COPY --from=publish /app/publish .
 COPY ["data/Volve_Production_data", "/app/data/Volve_Production_data"]
 COPY ["data/Volve_Well_technical_data/WellWellbore", "/app/data/Volve_Well_technical_data/WellWellbore"]
 
-# CSV SODIR (справочный контур, --source sodir): пути также относительные (/app/data/sodir).
-COPY ["data/sodir", "/app/data/sodir"]
-
-# Отчёты Volve для RAG (--source reports → sodir-ingest → Qdrant geopulse_docs).
-COPY ["data/volve_reports", "/app/data/volve_reports"]
+# CSV SODIR (--source sodir) и отчёты Volve (--source reports) в образ НЕ запекаются:
+# каталоги data/sodir и data/volve_reports в .gitignore и отсутствуют в раннерах
+# GitHub Actions (иначе COPY падает на этапе сборки). В проде они монтируются в
+# контейнер только на чтение — см. docker-compose.prod.yml (сервис ingestion).
 
 # Обзорный документ проекта для RAG (docs/geopulse-overview.md → system_doc в Qdrant).
-COPY ["docs", "/app/docs"]
+# COPY создаёт каталог назначения /app/docs автоматически.
+COPY ["docs/geopulse-overview.md", "/app/docs/geopulse-overview.md"]
 
 # Источник импорта выбирается аргументом при запуске:
 #   docker run --rm geopulse-ingestion                    # volve (по умолчанию)
