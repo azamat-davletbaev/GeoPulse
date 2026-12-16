@@ -34,10 +34,19 @@
   // 1 ГиБ, параллельный шторм запросов давал MEMORY_LIMIT_EXCEEDED.
   const MONTHLY_REQUEST_LIMIT = 2;
 
-  // Мобильная панель скважины занимает нижние 55dvh экрана (style.css,
+  // Мобильная панель скважины — нижний лист высотой 76dvh (style.css,
   // @media (max-width: 768px)). На телефоне куст центрируется не в центре карты,
   // а в её видимой верхней части — иначе скважины уезжают под панель.
   const MOBILE_LAYOUT_QUERY = '(max-width: 768px)';
+  // Свёрнутый нижний лист оставляет у нижнего края полоску 56px с рукояткой и
+  // вкладками (transform в style.css) — высота, на которую карта перекрыта.
+  const SHEET_COLLAPSED_PEEK_PX = 56;
+  // Смещение пальца для сворачивания/разворачивания листа, px.
+  const SHEET_SWIPE_THRESHOLD_PX = 40;
+  // Сдвиг, после которого касание считается жестом, а не тапом по вкладке.
+  const SHEET_DRAG_START_PX = 6;
+  // После свайпа браузер может прислать click по рукоятке — гасим его, мс.
+  const SHEET_CLICK_SUPPRESS_MS = 400;
   // Запас по краям видимой области при подгонке куста над панелью, px.
   const PANEL_FIT_PADDING_PX = 20;
   // Панель показывается сменой display (без CSS-перехода), но размер контейнера
@@ -215,6 +224,12 @@
   // Токен отложенной подгонки: новый выбор или закрытие панели отменяют предыдущую,
   // чтобы запоздавший fitBounds не перебил актуальный вид карты.
   let panelFitToken = 0;
+  // Момент окончания вертикального свайпа по нижнему листу: короткое время после
+  // него click по рукоятке игнорируется (браузер шлёт его следом за жестом).
+  let sheetDragEndedAt = 0;
+  // Подгон куста под мобильный лист отложен до первого открытия панели: на
+  // телефоне лист стартует развёрнутым, а вид карты фиксируется после вводного полёта.
+  let mobilePanelFitPending = false;
   // Слои SODIR: слой Leaflet и чекбокс-переключатель. Лицензии, месторождения и
   // стволы включены по умолчанию (см. разметку), состояния сохраняются в sessionStorage.
   const sodirLayers = {
@@ -389,12 +404,19 @@
     // Подгон карты нужен только при переходе «закрыто → открыто»: повторные вызовы
     // в рамках одного выбора (скелетон → график → ошибка) вид карты не двигают.
     const wasOpen = panel.classList.contains('open');
+    // Любое открытие панели (выбор объекта, «Спросить AI», вкладка) разворачивает
+    // свёрнутый нижний лист обратно на 76dvh.
+    const wasCollapsed = panel.classList.contains('collapsed');
 
     panel.classList.add('open');
     panel.setAttribute('aria-hidden', 'false');
+    if (wasCollapsed) {
+      setSheetCollapsed(false);
+    }
     syncPanelToggle();
 
-    if (!wasOpen) {
+    if (!wasOpen || mobilePanelFitPending) {
+      mobilePanelFitPending = false;
       // На десктопе функция сразу выходит: панель не перекрывает куст.
       fitClusterAbovePanel();
     }
@@ -413,6 +435,180 @@
       restoreViewAfterPanel();
     }
     syncPanelToggle();
+  }
+
+  // ------------------------------------------------------------------
+  // Мобильный нижний лист: сворачивание в полоску 56px и свайпы
+  // ------------------------------------------------------------------
+  // На ширине <= 768px панель — нижний лист 76dvh (style.css). Свёрнутое
+  // состояние (класс collapsed) сдвигает лист вниз на calc(100% - 56px):
+  // у края остаётся полоска с рукояткой и вкладками, карта сверху свободна.
+
+  // Снимает inline-сдвиг пальца и режим перетаскивания: лист возвращается
+  // к положению из CSS (развёрнут или свёрнут) плавным transition.
+  function clearSheetDragOffset(panel) {
+    if (panel.style) {
+      panel.style.transform = '';
+    }
+    panel.classList.remove('dragging');
+  }
+
+  function setSheetCollapsed(collapsed) {
+    const panel = el('panel');
+    if (panel === null) {
+      return;
+    }
+    clearSheetDragOffset(panel);
+    if (collapsed) {
+      panel.classList.add('collapsed');
+    } else {
+      panel.classList.remove('collapsed');
+    }
+    const handle = el('sheet-handle');
+    if (handle !== null) {
+      handle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    }
+  }
+
+  // Разворачивает свёрнутый лист. Вызывается при переключении вкладок и
+  // открытии панели; на десктопе и для скрытой панели ничего не делает.
+  function expandSheet() {
+    if (!isMobileLayout()) {
+      return;
+    }
+    const panel = el('panel');
+    if (panel === null || !panel.classList.contains('open')) {
+      return;
+    }
+    if (panel.classList.contains('collapsed')) {
+      setSheetCollapsed(false);
+    }
+  }
+
+  // Свайп по рукоятке и шапке листа. Слушатели висят только на них, поэтому
+  // прокрутка .chat-messages и .panel-scroll лист не тянет.
+  function initSheetGestures() {
+    const handle = el('sheet-handle');
+    const head = el('panel-head');
+    if (handle === null) {
+      return;
+    }
+    const targets = head === null ? [handle] : [handle, head];
+    let drag = null;
+
+    // Полный ход листа вниз: от развёрнутой высоты до полоски 56px.
+    function sheetMaxOffset(panel) {
+      const height = Math.round(panel.offsetHeight || 0);
+      return Math.max(0, height - SHEET_COLLAPSED_PEEK_PX);
+    }
+
+    function onStart(event) {
+      if (!isMobileLayout()) {
+        return;
+      }
+      const panel = el('panel');
+      if (panel === null || !panel.classList.contains('open')) {
+        return;
+      }
+      const touch = event && event.touches ? event.touches[0] : null;
+      if (!touch) {
+        return;
+      }
+      drag = { startY: touch.clientY, lastY: touch.clientY, moved: false, offset: 0 };
+    }
+
+    function onMove(event) {
+      if (drag === null) {
+        return;
+      }
+      const touch = event && event.touches ? event.touches[0] : null;
+      if (!touch) {
+        return;
+      }
+      const panel = el('panel');
+      if (panel === null) {
+        return;
+      }
+      const deltaY = touch.clientY - drag.startY;
+      drag.lastY = touch.clientY;
+      if (!drag.moved && Math.abs(deltaY) < SHEET_DRAG_START_PX) {
+        return;
+      }
+      drag.moved = true;
+      if (typeof event.preventDefault === 'function') {
+        event.preventDefault();
+      }
+      const maxOffset = sheetMaxOffset(panel);
+      if (maxOffset <= 0) {
+        return;
+      }
+      // Стартовое положение: 0 у развёрнутого листа, maxOffset у свёрнутого.
+      const base = panel.classList.contains('collapsed') ? maxOffset : 0;
+      const offset = Math.min(maxOffset, Math.max(0, base + deltaY));
+      drag.offset = offset;
+      panel.classList.add('dragging');
+      if (panel.style) {
+        panel.style.transform = `translateY(${offset}px)`;
+      }
+    }
+
+    function onEnd() {
+      if (drag === null) {
+        return;
+      }
+      const state = drag;
+      drag = null;
+      const panel = el('panel');
+      if (panel === null) {
+        return;
+      }
+      clearSheetDragOffset(panel);
+      if (!state.moved) {
+        // Это был тап: клики по вкладкам и рукоятке обрабатываются отдельно.
+        return;
+      }
+      sheetDragEndedAt = Date.now();
+
+      const collapsed = panel.classList.contains('collapsed');
+      const deltaY = state.lastY - state.startY;
+      const maxOffset = sheetMaxOffset(panel);
+      if (collapsed) {
+        const shouldExpand = deltaY < -SHEET_SWIPE_THRESHOLD_PX ||
+          (maxOffset > 0 && state.offset < maxOffset * 0.75);
+        if (shouldExpand) {
+          expandSheet();
+        }
+      } else {
+        const shouldCollapse = deltaY > SHEET_SWIPE_THRESHOLD_PX ||
+          (maxOffset > 0 && state.offset > maxOffset * 0.3);
+        if (shouldCollapse) {
+          setSheetCollapsed(true);
+        }
+      }
+    }
+
+    for (const target of targets) {
+      target.addEventListener('touchstart', onStart, { passive: true });
+      target.addEventListener('touchmove', onMove, { passive: false });
+      target.addEventListener('touchend', onEnd);
+      target.addEventListener('touchcancel', onEnd);
+    }
+
+    // Тап по рукоятке переключает состояние листа.
+    handle.addEventListener('click', () => {
+      if (!isMobileLayout() || Date.now() - sheetDragEndedAt < SHEET_CLICK_SUPPRESS_MS) {
+        return;
+      }
+      const panel = el('panel');
+      if (panel === null) {
+        return;
+      }
+      if (panel.classList.contains('collapsed')) {
+        expandSheet();
+      } else {
+        setSheetCollapsed(true);
+      }
+    });
   }
 
   // Мобильная кнопка открытия панели видна только когда нижний лист свёрнут.
@@ -448,6 +644,8 @@
     if (showCard) {
       resizeChartSoon();
     }
+    // Переключение вкладок на телефоне разворачивает свёрнутый нижний лист.
+    expandSheet();
   }
 
   // График мог инициализироваться на скрытой вкладке (автовыбор без переключения) —
@@ -608,6 +806,7 @@
 
     activateTab('ai');
     showCardEmpty();
+    initSheetGestures();
     syncPanelToggle();
   }
 
@@ -1276,7 +1475,7 @@
   // ------------------------------------------------------------------
   // Мобильный режим: куст в видимой части карты над панелью скважины
   // ------------------------------------------------------------------
-  // Панель на телефоне — нижний лист высотой 55dvh (style.css), поэтому центр
+  // Панель на телефоне — нижний лист высотой 76dvh (style.css), поэтому центр
   // карты для куста смещён вверх: отступ снизу равен фактической высоте панели.
 
   // Тот же медиазапрос, что и у CSS-правила панели. Без matchMedia (старые
@@ -1314,11 +1513,15 @@
   }
 
   // Высота части карты, которую закрывает панель, в пикселях: берём фактический
-  // offsetHeight из раскладки (55dvh считается браузером, включая адресную строку).
+  // offsetHeight из раскладки (76dvh считается браузером, включая адресную строку).
   function panelOverlapHeight() {
     const panel = el('panel');
     if (panel === null || panel === undefined) {
       return 0;
+    }
+    // Свёрнутый лист закрывает только полоску у нижнего края.
+    if (isMobileLayout() && panel.classList.contains('collapsed')) {
+      return SHEET_COLLAPSED_PEEK_PX;
     }
     return Math.round(panel.offsetHeight || 0);
   }
@@ -2769,11 +2972,18 @@
     initFieldDrawer();
     initChat();
     initSodirPopupAskAi();
-    // Десктоп: сайдбар виден всегда; на мобильном нижний лист стартует свёрнутым,
-    // чтобы автовыбор с подгоном куста над панелью сработал как раньше.
-    if (!isMobileLayout()) {
-      el('panel').classList.add('open');
-      el('panel').setAttribute('aria-hidden', 'false');
+    // Панель открыта по умолчанию на любой ширине: на десктопе это правая колонка,
+    // на телефоне — развёрнутый нижний лист 76dvh (состояние collapsed снимается).
+    // Подгон куста под телефонный лист выполнится при первом openPanel, когда
+    // данные и вид карты после вводного полёта уже готовы.
+    const panel = el('panel');
+    if (panel !== null) {
+      panel.classList.add('open');
+      panel.classList.remove('collapsed');
+      panel.setAttribute('aria-hidden', 'false');
+    }
+    if (isMobileLayout()) {
+      mobilePanelFitPending = true;
     }
 
     // Восстановление выбранного объекта (скважина / поле / ствол) — по мере загрузки.
@@ -2910,10 +3120,17 @@
   }
 
   // Кнопка закрытия панели: без неё страница работает, поэтому отсутствие элемента
-  // в разметке не должно валить скрипт до инициализации карты. Крестик снимает выбор.
+  // в разметке не должно валить скрипт до инициализации карты. На десктопе крестик
+  // скрыт стилями и снимает выбор; на телефоне он сворачивает лист в полоску 56px.
   const panelClose = document.getElementById('panel-close');
   if (panelClose !== null) {
-    panelClose.addEventListener('click', clearSelection);
+    panelClose.addEventListener('click', () => {
+      if (isMobileLayout()) {
+        setSheetCollapsed(true);
+      } else {
+        clearSelection();
+      }
+    });
   }
 
   // График в панели не пересчитывает размер сам — держим его равным контейнеру.

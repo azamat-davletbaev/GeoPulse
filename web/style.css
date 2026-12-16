@@ -791,6 +791,11 @@ a:hover {
   }
 }
 
+/* Рукоятка мобильного нижнего листа: на десктопе не показывается и места не занимает. */
+.sheet-handle {
+  display: none;
+}
+
 .panel-content {
   flex: 1 1 auto;
   min-height: 0;
@@ -1257,20 +1262,22 @@ a:hover {
 /* ------------------------------------------------------------------ */
 /* Панель скважины на мобильных экранах (нижний лист)                  */
 /* ------------------------------------------------------------------ */
-/* На телефоне (ширина < 768px) панель была оверлеем 400px справа сверху
-   и при max-width: calc(100vw - 32px) закрывала карту целиком. Теперь она
-   прижата к низу экрана и занимает нижние ~55% высоты: верхняя часть остаётся
-   живой картой Leaflet. Правки действуют только внутри медиазапроса,
-   десктопные правила (.panel выше) не тронуты.
-   Скроллится .panel-scroll внутри панели, шапка с крестиком остаётся сверху. */
+/* На телефоне (ширина <= 768px) панель — нижний лист: прижата к низу экрана
+   и занимает 76dvh, сверху остаётся ~24% живой карты Leaflet. Свёрнутое
+   состояние (класс collapsed, его ставит app.js) сдвигает лист вниз на
+   calc(100% - 56px): у нижнего края остаётся полоска 56px с рукояткой и
+   вкладками, карта сверху полностью доступна. Правки действуют только внутри
+   медиазапроса, десктопные правила (.panel выше) не тронуты.
+   Скроллится .panel-scroll (карточка) и .chat-messages (чат) внутри листа;
+   рукоятка и шапка с вкладками остаются сверху. */
 @media (max-width: 768px) {
   /* Браузеры без dvh (высота с учётом схлопывания адресной строки): фолбэк в vh.
      Блок стоит перед основным правилом: если dvh не поддерживается, объявление
-     height: 55dvh ниже отбрасывается как невалидное и остаётся это значение. */
+     height: 76dvh ниже отбрасывается как невалидное и остаётся это значение. */
   @supports not (height: 1dvh) {
     .panel {
-      height: 55vh;
-      max-height: 55vh;
+      height: 76vh;
+      max-height: 76vh;
     }
   }
 
@@ -1284,17 +1291,120 @@ a:hover {
     flex: none;
     width: 100%;
     max-width: 100%;
-    height: 55dvh;
-    max-height: 55dvh;
+    height: 76dvh;
+    max-height: 76dvh;
     display: none;
     border-left: none;
     border-radius: 16px 16px 0 0;
     box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.4);
     z-index: 1000;
+    /* Сворачивание/разворачивание и возврат после свайпа — плавным сдвигом. */
+    transition: transform 0.24s ease;
   }
 
   .panel.open {
     display: flex;
+  }
+
+  /* Свёрнутый лист: у нижнего края остаётся полоска 56px (рукоятка + вкладки). */
+  .panel.collapsed {
+    transform: translateY(calc(100% - 56px));
+  }
+
+  /* Пока палец ведёт лист, он следует за пальцем без анимации (app.js ставит
+     inline transform). Класс снимается в touchend — возврат анимируется. */
+  .panel.dragging {
+    transition: none;
+  }
+
+  /* Рукоятка-пилюля над вкладками. touch-action: none — вертикальный жест по
+     рукоятке и шапке полностью наш, браузер его не скроллит и не зумит. */
+  .sheet-handle {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: 18px;
+    padding: 6px 0 4px;
+    border: none;
+    background: transparent;
+    cursor: pointer;
+    touch-action: none;
+  }
+
+  .sheet-handle-pill {
+    width: 42px;
+    height: 4px;
+    border-radius: 999px;
+    background: #3a4657;
+  }
+
+  /* Шапка листа компактнее, чтобы рукоятка и вкладки вместе уложились в 56px
+     полоски свёрнутого состояния. */
+  .panel-head {
+    padding: 2px 10px 4px;
+    touch-action: none;
+  }
+
+  .panel-tab {
+    padding: 5px 11px;
+    font-size: 12.5px;
+  }
+
+  .panel-close {
+    font-size: 20px;
+  }
+
+  /* Композер чата компактнее: стартовые вопросы идут одной строкой с
+     горизонтальным скроллом — длинные формулировки переносятся внутри чипа,
+     а сообщения чата получают больше вертикали. */
+  .chat-messages {
+    padding: 10px 12px;
+    gap: 8px;
+  }
+
+  .chat-composer {
+    gap: 6px;
+    padding: 8px 12px 10px;
+  }
+
+  .chat-prompts {
+    flex-wrap: nowrap;
+    gap: 6px;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+  }
+
+  .chat-prompts::-webkit-scrollbar {
+    display: none;
+  }
+
+  .chat-chip {
+    flex: 0 0 auto;
+    max-width: 82%;
+    padding: 4px 9px;
+    border-radius: 12px;
+    font-size: 11.5px;
+    line-height: 1.35;
+    white-space: normal;
+  }
+
+  .chat-input {
+    min-height: 34px;
+    padding: 7px 9px;
+  }
+
+  .chat-send {
+    padding: 7px 12px;
+  }
+
+  /* Переключатели слоёв подняты над полоской свёрнутого листа (56px). */
+  .sodir-layers {
+    bottom: 72px;
   }
 }
 

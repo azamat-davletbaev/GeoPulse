@@ -69,7 +69,13 @@
     </div>
 
     <aside id="panel" class="panel" aria-hidden="true" aria-label="Карточка объекта и AI-ассистент">
-      <div class="panel-head">
+      <!-- Рукоятка мобильного нижнего листа: тап сворачивает/разворачивает его,
+           свайп по рукоятке или шапке тянет лист. На десктопе скрыта (style.css). -->
+      <button id="sheet-handle" type="button" class="sheet-handle"
+              aria-label="Свернуть или развернуть панель" aria-expanded="true" aria-controls="panel">
+        <span class="sheet-handle-pill" aria-hidden="true"></span>
+      </button>
+      <div id="panel-head" class="panel-head">
         <div class="panel-tabs" role="tablist" aria-label="Разделы панели">
           <button id="tab-card" type="button" class="panel-tab" role="tab"
                   aria-selected="false" aria-controls="tab-card-pane">Карточка</button>
