@@ -11,6 +11,10 @@
 - На сервер копируются только файлы деплоя: `docker-compose.prod.yml`,
   `Caddyfile`, `.env` (секреты) и `sql/seed_well_locations.sql` (сид координат устьев).
 - Данные Volve **запечены в образ `geopulse-ingestion`** — сервер их отдельно не скачивает.
+- CSV SODIR (`./data/sodir`) и отчёты Volve (`./data/volve_reports`) в образ **не входят**
+  (папки в `.gitignore`, в CI-раннерах их нет): для запусков `--source sodir` /
+  `--source reports` они кладутся на сервер в `/opt/geopulse/data/...` и монтируются в
+  контейнер `ingestion` только на чтение (`docker-compose.prod.yml`).
 
 ---
 
