@@ -12,9 +12,13 @@
 //   select — выбор скважины кликом по устью, линии и забою: панель со сводкой и
 //           списком, бирюзовая подсветка, повторный клик снимает выбор, попапа нет;
 //   autoselect — после прилёта панель открывается сама на скважине с максимальной
-//           суммарной нефтью (график, сводка, бирюзовая подсветка).
+//           суммарной нефтью (график, сводка, бирюзовая подсветка);
+//   sodir — слои SODIR: кружок ствола ловит свой клик и выигрывает у полигона
+//           месторождения под ним, клик мимо кружков остаётся полигону, клики по
+//           объектам Volve и по интерфейсу не перехватываются, а снятая галочка
+//           «Скважины SODIR» сразу убирает слой и его canvas с карты.
 //
-// Запуск: node tests/frontend/webapp-check.js [mixed|empty|select|autoselect]
+// Запуск: node tests/frontend/webapp-check.js [mixed|empty|select|autoselect|sodir]
 
 const fs = require('fs');
 const path = require('path');
@@ -79,7 +83,16 @@ function latLngBounds(initial) {
   return bounds;
 }
 
-const mapCalls = { setView: [], flyTo: [], added: [] };
+const mapCalls = { setView: [], flyTo: [], added: [], removed: [] };
+// Слои, реально лежащие на карте: нужно для map.hasLayer и проверки снятия слоёв.
+const mapLayers = new Set();
+// Контейнер карты создаётся лениво: document появляется ниже по файлу.
+let mapContainerNode = null;
+// Линейная «проекция» стенда: контейнерные пиксели ↔ координаты. По ней
+// app.js считает попадание клика по кружку ствола SODIR (canvas пропускает
+// DOM-события, поэтому попадание считается по координатам).
+const PIXELS_PER_DEGREE = 1000;
+const PROJECTION_ORIGIN = { lat: 60, lng: 0 };
 let currentZoom = 4;
 const map = {
   setView(center, zoom) {
@@ -106,22 +119,52 @@ const map = {
   getZoom() {
     return currentZoom;
   },
-  removeLayer() {
+  removeLayer(layer) {
+    mapCalls.removed.push(layer);
+    mapLayers.delete(layer);
     return map;
+  },
+  hasLayer(layer) {
+    return mapLayers.has(layer);
   },
   createPane() {
     return {};
   },
-  getPane() {
-    return { style: {} };
+  getPane(name) {
+    return { name, style: {} };
+  },
+  getContainer() {
+    if (mapContainerNode === null) {
+      mapContainerNode = document.createElement('div');
+    }
+    return mapContainerNode;
+  },
+  latLngToContainerPoint(latlng) {
+    return {
+      x: (latlng.lng - PROJECTION_ORIGIN.lng) * PIXELS_PER_DEGREE,
+      y: (PROJECTION_ORIGIN.lat - latlng.lat) * PIXELS_PER_DEGREE
+    };
+  },
+  containerPointToLatLng(point) {
+    return {
+      lat: PROJECTION_ORIGIN.lat - point.y / PIXELS_PER_DEGREE,
+      lng: PROJECTION_ORIGIN.lng + point.x / PIXELS_PER_DEGREE
+    };
+  },
+  containerPointToLayerPoint(point) {
+    return point;
+  },
+  mouseEventToContainerPoint(event) {
+    return { x: event.clientX, y: event.clientY };
   },
   addLayer(layer) {
     mapCalls.added.push(layer);
+    mapLayers.add(layer);
     return map;
   }
 };
 
-const built = { polylines: [], circleMarkers: [], groups: [] };
+const built = { polylines: [], circleMarkers: [], groups: [], polygons: [], geojsonGroups: [], renderers: [] };
 // Попап с карты убран целиком (сводка живёт в правой панели) — счётчик должен
 // остаться нулевым: стенд ловит возврат bindPopup на слой.
 const popupBinds = { count: 0 };
@@ -164,7 +207,7 @@ function makePath(kind, latlngs, options) {
     },
     addTo(target) {
       if (target === map) {
-        mapCalls.added.push(layer);
+        map.addLayer(layer);
       } else {
         target.children.push(layer);
       }
@@ -177,8 +220,16 @@ function makePath(kind, latlngs, options) {
       new LatLng(Number(pair[0]), Number(pair[1]));
     }
     built.polylines.push(layer);
+  } else if (kind === 'polygon') {
+    // Полигон SODIR: координаты в стенде не разбираются, важен только сам факт
+    // слоя — на него app.js вешает обработчик клика.
+    built.polygons.push(layer);
   } else {
-    new LatLng(Number(latlngs[0]), Number(latlngs[1]));
+    // circleMarker принимает и пару [lat, lng], и готовый LatLng (так его
+    // вызывает pointToLayer в слоях SODIR).
+    const lat = Array.isArray(latlngs) ? Number(latlngs[0]) : Number(latlngs.lat);
+    const lng = Array.isArray(latlngs) ? Number(latlngs[1]) : Number(latlngs.lng);
+    new LatLng(lat, lng);
     built.circleMarkers.push(layer);
   }
 
@@ -216,6 +267,67 @@ const L = {
   },
   polyline: (latlngs, options) => makePath('polyline', latlngs, options),
   circleMarker: (latlng, options) => makePath('circleMarker', latlng, options),
+  // Canvas-рендерер Leaflet: в стенде важно только то, что рендерер помнит свой
+  // пейн и попадает на карту отдельным слоем (в Leaflet его добавляет
+  // map.getRenderer через addLayer — поэтому снятие слоя стволов должно снимать
+  // и рендерер, иначе его <canvas> остаётся в DOM).
+  canvas(options) {
+    const renderer = {
+      kind: 'canvasRenderer',
+      options: options || {},
+      addTo(target) {
+        target.addLayer(renderer);
+        return renderer;
+      }
+    };
+    built.renderers.push(renderer);
+    return renderer;
+  },
+  // GeoJSON-заглушка: точки строятся через pointToLayer, остальные фичи — как
+  // полигоны. Группа кладёт на карту детей и их canvas-рендерер, как Leaflet.
+  geoJSON(geojson, options) {
+    const opts = options || {};
+    const group = {
+      kind: 'geojson',
+      options: opts,
+      children: [],
+      addTo(target) {
+        target.addLayer(group);
+        for (const child of group.children) {
+          const renderer = child.options ? child.options.renderer : null;
+          if (renderer && !target.hasLayer(renderer)) {
+            target.addLayer(renderer);
+          }
+          if (!target.hasLayer(child)) {
+            target.addLayer(child);
+          }
+        }
+        return group;
+      }
+    };
+
+    const features = geojson && Array.isArray(geojson.features) ? geojson.features : [];
+    for (const feature of features) {
+      const geometry = feature.geometry || {};
+      let layer = null;
+      if (typeof opts.pointToLayer === 'function' && geometry.type === 'Point') {
+        const coords = Array.isArray(geometry.coordinates) ? geometry.coordinates : [];
+        layer = opts.pointToLayer(feature, new LatLng(Number(coords[1]), Number(coords[0])));
+      } else if (Array.isArray(geometry.coordinates)) {
+        layer = makePath('polygon', [], opts.style);
+      }
+      if (layer === null) {
+        continue;
+      }
+      group.children.push(layer);
+      if (typeof opts.onEachFeature === 'function') {
+        opts.onEachFeature(feature, layer);
+      }
+    }
+
+    built.geojsonGroups.push(group);
+    return group;
+  },
   latLngBounds
 };
 // Данные стенда: в сценарии mixed битые и валидные скважины идут вперемешку.
@@ -266,6 +378,67 @@ const expected = scenario === 'empty'
   ? { setView: 2, flyTo: 0, polyline: 0, groups: 0, markers: 0 }
   : { setView: 1, flyTo: 1, polyline: 2, groups: 2, markers: 3 };
 
+// Данные SODIR для сценария sodir. Контейнерные пиксели стенда линейны:
+// x = lng * PIXELS_PER_DEGREE, y = (PROJECTION_ORIGIN.lat - lat) * PIXELS_PER_DEGREE.
+// Ствол A лежит внутри полигона месторождения (клик по кружку должен выиграть у
+// полигона), ствол B — вне его (клик мимо кружков остаётся полигону).
+const sodirPoints = {
+  A: { lat: 58.5, lng: 1.5, containerPoint: { x: 1500, y: 1500 } },
+  B: { lat: 58.3, lng: 1.7, containerPoint: { x: 1700, y: 1700 } }
+};
+const sodirDataset = {
+  licences: {
+    type: 'FeatureCollection',
+    features: [
+      {
+        type: 'Feature',
+        properties: { name: 'PL001', status: 'ACTIVE', mainArea: 'North Sea', phaseCurrent: 'Production' },
+        geometry: {
+          type: 'Polygon',
+          coordinates: [[[1.8, 58.7], [2.0, 58.7], [2.0, 58.9], [1.8, 58.9], [1.8, 58.7]]]
+        }
+      }
+    ]
+  },
+  fields: {
+    type: 'FeatureCollection',
+    features: [
+      {
+        type: 'Feature',
+        properties: {
+          fieldName: 'Fray',
+          currentActivityStatus: 'Producing',
+          mainArea: 'North Sea',
+          hcType: 'Oil'
+        },
+        geometry: {
+          type: 'Polygon',
+          coordinates: [[[1.4, 58.4], [1.6, 58.4], [1.6, 58.6], [1.4, 58.6], [1.4, 58.4]]]
+        }
+      }
+    ]
+  },
+  wellbores: {
+    type: 'FeatureCollection',
+    features: [
+      {
+        type: 'Feature',
+        properties: { wellboreName: 'WB-A', purpose: 'PRODUCTION', fieldName: 'Fray', npdidWellbore: '1' },
+        geometry: { type: 'Point', coordinates: [sodirPoints.A.lng, sodirPoints.A.lat] }
+      },
+      {
+        type: 'Feature',
+        properties: { wellboreName: 'WB-B', purpose: 'WILDCAT', fieldName: 'Fray', npdidWellbore: '2' },
+        geometry: { type: 'Point', coordinates: [sodirPoints.B.lng, sodirPoints.B.lat] }
+      }
+    ]
+  }
+};
+if (scenario === 'sodir') {
+  // Кружки стволов, как и устья Volve, попадают в mapCalls.added.
+  expected.markers += sodirDataset.wellbores.features.length;
+}
+
 function response(data, ok) {
   return { ok: ok !== false, status: ok === false ? 500 : 200, json: async () => data };
 }
@@ -293,6 +466,18 @@ globalThis.fetch = async (url) => {
 
   if (url === '/api/Analytics/summary') {
     return response({ totalOilVol: 0 });
+  }
+
+  if (scenario === 'sodir') {
+    if (url === '/api/sodir/licences') {
+      return response(sodirDataset.licences);
+    }
+    if (url === '/api/sodir/fields') {
+      return response(sodirDataset.fields);
+    }
+    if (url === '/api/sodir/wellbores') {
+      return response(sodirDataset.wellbores);
+    }
   }
 
   return response({}, false);
@@ -330,7 +515,21 @@ globalThis.document = (() => {
       textContent: '',
       innerHTML: '',
       style: {},
-      addEventListener() {},
+      // Слушатели запоминаются: сценарий sodir сам «нажимает» чекбоксы слоёв
+      // и кликает по контейнеру карты.
+      listeners: [],
+      addEventListener(type, callback, capture) {
+        node.listeners.push({ type, callback, capture: Boolean(capture) });
+      },
+      fire(type, event) {
+        for (const entry of node.listeners) {
+          if (entry.type === type) {
+            entry.callback(event);
+          }
+        }
+      },
+      // Узлы стенда не в дереве: ближайшего элемента с классом нет.
+      closest: () => null,
       querySelectorAll: () => [],
       appendChild(child) {
         node.children.push(child);
@@ -381,6 +580,12 @@ globalThis.document = (() => {
     addEventListener() {}
   };
 })();
+
+// Разметка index.html: все три чекбокса слоёв SODIR отмечены по умолчанию.
+// app.js читает их состояние сразу при инициализации карты.
+for (const id of ['toggle-licences', 'toggle-fields', 'toggle-wellbores']) {
+  document.getElementById(id).checked = true;
+}
 
 // Сначала общий модуль, затем карта.
 vm.runInThisContext(fs.readFileSync(commonJsPath, 'utf8'), { filename: 'common.js' });
@@ -520,6 +725,126 @@ async function checkAutoSelect(problems) {
   }
 }
 
+// Цель клика, лежащая в пейне Leaflet: SVG-путь полигона (интерактивный) или
+// неинтерактивная подложка. Повторяет то, что app.js читает через closest().
+function paneTarget(paneClass, interactive) {
+  return {
+    classList: {
+      contains: (name) => interactive === true && name === 'leaflet-interactive'
+    },
+    closest(selector) {
+      if (selector === '.leaflet-map-pane') {
+        return {};
+      }
+      if (selector === '.leaflet-pane') {
+        return { classList: { contains: (name) => name === paneClass } };
+      }
+      return null;
+    }
+  };
+}
+
+// Сценарий sodir: клики по кружкам стволов считаются по координатам (canvas
+// пропускает DOM-события, см. style.css), кружок выигрывает у полигона под ним,
+// клик мимо кружков остаётся полигону, а снятая галочка слоя сразу убирает с
+// карты и группу слоя, и его canvas-рендерер.
+async function checkSodir(problems) {
+  const title = document.getElementById('panel-title');
+  const container = map.getContainer();
+
+  const clickAt = (point, target) => {
+    const result = { stopped: 0 };
+    container.fire('click', {
+      clientX: point.x,
+      clientY: point.y,
+      target: target || container,
+      stopPropagation() { result.stopped += 1; }
+    });
+    return result;
+  };
+
+  // 1. Canvas стволов создан в отдельном пейне: именно он перекрывает полигоны
+  //    лицензий (210) и месторождений (220), если не пропускает DOM-события.
+  const renderer = built.renderers[0];
+  if (!renderer || renderer.options.pane !== 'wellbores') {
+    problems.push('canvas стволов создан не в пейне wellbores: ' + JSON.stringify(renderer && renderer.options));
+  }
+
+  const wellboreGroup = built.geojsonGroups.find((group) =>
+    group.children.some((child) => child.kind === 'circleMarker'));
+  if (!wellboreGroup) {
+    problems.push('слой стволов SODIR не построен');
+    return;
+  }
+
+  // 2. Клик по кружку ствола открывает карточку ствола.
+  const onWellbore = clickAt(sodirPoints.A.containerPoint);
+  if (onWellbore.stopped !== 1) {
+    problems.push('клик по кружку ствола не перехвачен: stopPropagation=' + onWellbore.stopped);
+  }
+  if (title.textContent.indexOf('WB-A') === -1) {
+    problems.push('клик по кружку ствола не открыл карточку: ' + JSON.stringify(title.textContent));
+  }
+
+  // 3. Клик мимо кружков не перехватывается: полигон месторождения получает
+  //    свой клик и открывает карточку поля.
+  const fieldGroup = built.geojsonGroups[1];
+  const fieldLayer = fieldGroup && fieldGroup.children.length > 0 ? fieldGroup.children[0] : null;
+  const onEmpty = clickAt({ x: 1450, y: 1450 }, paneTarget('leaflet-fields-pane', true));
+  if (onEmpty.stopped !== 0) {
+    problems.push('клик мимо кружков перехвачен стволами: полигон стал некликабельным');
+  }
+  if (fieldLayer === null) {
+    problems.push('слой месторождений SODIR не построен');
+  } else {
+    fieldLayer.fire('click');
+    if (title.textContent.indexOf('Fray') === -1) {
+      problems.push('клик по полигону месторождения не открыл карточку: ' + JSON.stringify(title.textContent));
+    }
+  }
+
+  // 4. Кружок внутри полигона выигрывает у полигона: открывается карточка ствола.
+  const overPolygon = clickAt(sodirPoints.A.containerPoint, paneTarget('leaflet-fields-pane', true));
+  if (overPolygon.stopped !== 1 || title.textContent.indexOf('WB-A') === -1) {
+    problems.push('клик по кружку внутри полигона не выбрал ствол: ' + JSON.stringify(title.textContent));
+  }
+
+  // 5. Приоритет объектов Volve (их пейн выше стволов) и интерфейса сохранён.
+  const overVolve = clickAt(sodirPoints.A.containerPoint, paneTarget('leaflet-overlay-pane', true));
+  if (overVolve.stopped !== 0) {
+    problems.push('стволы SODIR перехватили клик по объекту Volve');
+  }
+  const overDrawer = clickAt(sodirPoints.A.containerPoint, {
+    classList: { contains: () => false },
+    closest: () => null
+  });
+  if (overDrawer.stopped !== 0) {
+    problems.push('стволы SODIR перехватили клик по сайдбару месторождений');
+  }
+
+  // 6. Снятая галочка «Скважины SODIR» сразу убирает и слой, и его canvas.
+  const toggle = document.getElementById('toggle-wellbores');
+  toggle.checked = false;
+  toggle.fire('change', {});
+  if (map.hasLayer(wellboreGroup)) {
+    problems.push('снятая галочка не сняла слой стволов с карты');
+  }
+  if (map.hasLayer(renderer)) {
+    problems.push('снятая галочка оставила canvas-рендерер стволов на карте');
+  }
+  const afterOff = clickAt(sodirPoints.A.containerPoint);
+  if (afterOff.stopped !== 0) {
+    problems.push('выключенный слой стволов продолжает перехватывать клики');
+  }
+
+  // 7. Возврат галочки возвращает слой и его canvas на карту.
+  toggle.checked = true;
+  toggle.fire('change', {});
+  if (!map.hasLayer(wellboreGroup) || !map.hasLayer(renderer)) {
+    problems.push('включённая галочка не вернула слой стволов и его canvas на карту');
+  }
+}
+
 setTimeout(async () => {
   const problems = [];
 
@@ -579,7 +904,12 @@ setTimeout(async () => {
     await checkAutoSelect(problems);
   }
 
-  // 9. Без данных о добыче автовыбора нет: скважина не выбрана, график не создаётся.
+  // 9. Слои SODIR: клик по кружку ствола и снятие галочки слоя.
+  if (scenario === 'sodir') {
+    await checkSodir(problems);
+  }
+
+  // 10. Без данных о добыче автовыбора нет: скважина не выбрана, график не создаётся.
   if (scenario === 'empty') {
     const title = document.getElementById('panel-title');
     if (title.textContent.indexOf('no-coords') !== -1 || title.textContent.indexOf('null-coords') !== -1) {

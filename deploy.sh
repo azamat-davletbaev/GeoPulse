@@ -15,7 +15,7 @@
 #      случайные локальные правки отслеживаемых файлов отбрасываются, а .env,
 #      data/ и docker-тома не отслеживаются и не затрагиваются);
 #   4. docker compose pull новых образов;
-#   5. подъём инфраструктуры (postgres/kafka/clickhouse) и ожидание готовности;
+#   5. подъём инфраструктуры (postgres/kafka/clickhouse/qdrant) и ожидание готовности;
 #   6. применение EF Core миграций PostgreSQL (база geopulse_core) ДО старта
 #      обновлённых сервисов;
 #   7. ожидание Kafka + идемпотентное создание топиков;
@@ -135,7 +135,7 @@ fi
 # Вспомогательные функции.
 # ----------------------------------------------------------------------------
 
-# Ожидание статуса healthy у контейнера с healthcheck (postgres/kafka/clickhouse).
+# Ожидание статуса healthy у контейнера с healthcheck (postgres/clickhouse/qdrant).
 wait_healthy() {
   local name="$1" attempts="$2" i status
   for i in $(seq 1 "$attempts"); do
@@ -310,14 +310,16 @@ log "4/10 docker compose pull (DOCKER_TAG=${NEW_TAG})"
 compose pull
 
 # ----------------------------------------------------------------------------
-# 5. Инфраструктура: поднимаем БД/брокер и ждём готовности.
-#    Образы postgres/kafka/clickhouse закреплены по версиям и от DOCKER_TAG
-#    не зависят, поэтому поднимаются первыми — миграциям нужен живой Postgres.
+# 5. Инфраструктура: поднимаем БД/брокер/векторное хранилище и ждём готовности.
+#    Образы postgres/kafka/clickhouse/qdrant закреплены по версиям и от
+#    DOCKER_TAG не зависят, поэтому поднимаются первыми — миграциям нужен
+#    живой Postgres, а chingest/webapi стартуют только после готовности Qdrant.
 # ----------------------------------------------------------------------------
-log "5/10 Инфраструктура: postgres, kafka, clickhouse"
-compose up -d postgres kafka clickhouse
+log "5/10 Инфраструктура: postgres, kafka, clickhouse, qdrant"
+compose up -d postgres kafka clickhouse qdrant
 wait_healthy geopulse-postgres 60
 wait_healthy geopulse-clickhouse 60
+wait_healthy geopulse-qdrant 60
 wait_kafka
 
 # ----------------------------------------------------------------------------

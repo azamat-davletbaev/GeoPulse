@@ -120,6 +120,8 @@ services:
       - qdrantdata:/qdrant/storage
     mem_limit: 450m
     healthcheck:
+      # /dev/tcp — встроенная перенаправлялка bash: под sh (CMD-SHELL) она не работает,
+      # поэтому пробник явно запускается через bash (как в docker-compose.yml).
       test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/6333'"]
       interval: 10s
       timeout: 5s

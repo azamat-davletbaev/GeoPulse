@@ -93,6 +93,9 @@ jobs:
       - name: Neutral view without valid coordinates (empty data)
         run: node tests/frontend/webapp-check.js empty
 
+      - name: "SODIR layers: wellbore click and canvas removal on uncheck"
+        run: node tests/frontend/webapp-check.js sodir
+
   # --- СЛОЙ ДОСТАВКИ (CD): СБОРКА И ПУБЛИКАЦИЯ ОБРАЗОВ ---
   # Запускается только после успешного прохождения ВСЕХ тестов (needs) и только
   # для main (push или workflow_dispatch): на PR образы не публикуются.

@@ -140,6 +140,11 @@
     fillColor: '#16a34a',
     fillOpacity: 0.08
   };
+  // Подсветка выбранного полигона SODIR (лицензия/месторождение): бирюзовая
+  // обводка толще базовой и заметная заливка — тот же цвет выбора, что у
+  // скважины Volve (SELECTION_COLOR).
+  const SODIR_SELECTED_WEIGHT_BONUS = 1.5;
+  const SODIR_SELECTED_FILL_OPACITY = 0.22;
 
   // Слой устьев стволов SODIR: ~8 500 точек рисуются через Canvas-рендерер Leaflet
   // в отдельном пейне (выше полигонов, ниже подписей и траекторий Volve). Цвет
@@ -147,6 +152,9 @@
   const SODIR_WELLBORE_PANE = 'wellbores';
   const SODIR_WELLBORE_PANE_Z_INDEX = 230;
   const SODIR_WELLBORE_RADIUS = 4;
+  // Допуск клика по кружку ствола, px: радиус точки плюс запас на промах мышью.
+  // Canvas закрыт для DOM-событий (style.css), попадание считает findWellboreAt.
+  const SODIR_WELLBORE_CLICK_TOLERANCE = 2;
   const SODIR_WELLBORE_COLOR_DEVELOPMENT = '#3b82f6';
   const SODIR_WELLBORE_COLOR_EXPLORATION = '#f97316';
   const SODIR_WELLBORE_COLOR_OTHER = '#9ca3af';
@@ -212,10 +220,19 @@
   const sodirLayers = {
     licences: { layer: null, toggle: null },
     fields: { layer: null, toggle: null },
-    wellbores: { layer: null, toggle: null }
+    wellbores: { layer: null, toggle: null, renderer: null }
   };
+  // Точки стволов SODIR для попадания кликом: { lat, lng, latlng, layer }.
+  // Canvas-рендерер не получает DOM-событий (pointer-events: none в style.css),
+  // поэтому попадание по кружку считается по координатам, а не браузером.
+  let wellboreIndex = [];
+  // Слушатель клика по контейнеру карты ставится один раз — при сборке слоя стволов.
+  let wellboreHitTestBound = false;
   // Индекс месторождений SODIR для сайдбара: { name, layer, properties }.
   let fieldIndex = [];
+  // Индекс лицензий SODIR: { name, layer, properties } — нужен, чтобы после
+  // возврата на вкладку подсветить тот же полигон лицензии.
+  let licenceIndex = [];
   // Скважины Volve с валидными координатами — для пункта «Volve» в сайдбаре.
   let volveWells = [];
   // Элементы списка сайдбара (Volve + месторождения SODIR по алфавиту).
@@ -503,15 +520,23 @@
 
   function sodirDetailsHtml(type, properties) {
     const props = properties || {};
-    const rows = type === 'field'
-      ? summaryRow('Месторождение', escapeHtml(props.fieldName || '—')) +
+    let rows;
+    if (type === 'licence') {
+      rows = summaryRow('Лицензия', escapeHtml(props.name || '—')) +
+        summaryRow('Статус', escapeHtml(props.status || '—')) +
+        summaryRow('Район', escapeHtml(props.mainArea || '—')) +
+        summaryRow('Фаза', escapeHtml(props.phaseCurrent || '—'));
+    } else if (type === 'field') {
+      rows = summaryRow('Месторождение', escapeHtml(props.fieldName || '—')) +
         summaryRow('Статус', escapeHtml(props.currentActivityStatus || '—')) +
         summaryRow('Район', escapeHtml(props.mainArea || '—')) +
-        summaryRow('Углеводороды', escapeHtml(props.hcType || '—'))
-      : summaryRow('Ствол', escapeHtml(props.wellboreName || '—')) +
+        summaryRow('Углеводороды', escapeHtml(props.hcType || '—'));
+    } else {
+      rows = summaryRow('Ствол', escapeHtml(props.wellboreName || '—')) +
         summaryRow('Месторождение', escapeHtml(props.fieldName || '—')) +
         summaryRow('Назначение', escapeHtml(props.purpose || '—')) +
         summaryRow('Код НПД', escapeHtml(props.npdidWellbore || '—'));
+    }
 
     const url = props.factMapUrl;
     const link = typeof url === 'string' && /^https?:\/\//i.test(url)
@@ -520,11 +545,20 @@
     return `<dl class="summary-list">${rows}</dl>${link}`;
   }
 
+  function sodirCardTitle(type, properties) {
+    const props = properties || {};
+    if (type === 'licence') {
+      return `Лицензия ${props.name || ''}`.trim();
+    }
+    if (type === 'field') {
+      return `Месторождение ${props.fieldName || ''}`.trim();
+    }
+    return `Ствол ${props.wellboreName || ''}`.trim();
+  }
+
   function showSodirCard(type, properties) {
     const props = properties || {};
-    el('panel-title').textContent = type === 'field'
-      ? `Месторождение ${props.fieldName || ''}`
-      : `Ствол ${props.wellboreName || ''}`;
+    el('panel-title').textContent = sodirCardTitle(type, props);
     el('panel-error').hidden = true;
     disposeChart();
     showPanelSkeleton(false);
@@ -761,6 +795,7 @@
     if (selectedWell !== null) {
       highlightWell(selectedWell.wellId, false);
     }
+    clearSodirHighlight();
 
     selectedWell = null;
     selectedMonthly = null;
@@ -780,6 +815,7 @@
       highlightWell(selectedWell.wellId, false);
     }
     if (selectedSodir !== null) {
+      clearSodirHighlight();
       selectedSodir = null;
     }
 
@@ -1625,6 +1661,47 @@
   // Выбор объекта SODIR (поле / ствол) и карточка
   // ------------------------------------------------------------------
 
+  // Базовый стиль полигона SODIR по типу объекта. У стволов стиля нет: точки
+  // рисует Canvas-рендерер, и подсветка полигонов их не касается.
+  function sodirPolygonStyle(type) {
+    if (type === 'licence') {
+      return SODIR_LICENCE_STYLE;
+    }
+    if (type === 'field') {
+      return SODIR_FIELD_STYLE;
+    }
+    return null;
+  }
+
+  // Подсветка выбранного полигона (лицензия/месторождение) и возврат к базовому
+  // стилю при снятии выбора.
+  function styleSodirPolygon(layer, type, selected) {
+    const base = sodirPolygonStyle(type);
+    if (base === null || layer === null || typeof layer.setStyle !== 'function') {
+      return;
+    }
+    if (!selected) {
+      layer.setStyle(base);
+      return;
+    }
+    layer.setStyle({
+      color: SELECTION_COLOR,
+      weight: base.weight + SODIR_SELECTED_WEIGHT_BONUS,
+      opacity: 1,
+      fillColor: SELECTION_COLOR,
+      fillOpacity: SODIR_SELECTED_FILL_OPACITY
+    });
+    if (typeof layer.bringToFront === 'function') {
+      layer.bringToFront();
+    }
+  }
+
+  function clearSodirHighlight() {
+    if (selectedSodir !== null) {
+      styleSodirPolygon(selectedSodir.layer, selectedSodir.type, false);
+    }
+  }
+
   function selectSodirObject(type, properties, layer) {
     if (selectedWell !== null) {
       // Убираем подсветку скважины Volve, но панель не закрываем — на её месте
@@ -1635,7 +1712,11 @@
       selectionToken += 1;
     }
 
+    // Подсветка предыдущего полигона SODIR снимается до присвоения нового выбора.
+    clearSodirHighlight();
+
     selectedSodir = { type, properties: properties || {}, layer: layer || null };
+    styleSodirPolygon(selectedSodir.layer, selectedSodir.type, true);
     syncWellListSelection();
     showSodirCard(type, selectedSodir.properties);
     persistSelection();
@@ -1770,7 +1851,7 @@
       }
       return;
     }
-    if (type === 'field' || type === 'wellbore') {
+    if (type === 'licence' || type === 'field' || type === 'wellbore') {
       if (!sodirDataReady) {
         return;
       }
@@ -1778,6 +1859,11 @@
       let layer = null;
       if (type === 'field') {
         const entry = fieldIndex.find((item) => item.name === properties.fieldName);
+        if (entry !== undefined) {
+          layer = entry.layer;
+        }
+      } else if (type === 'licence') {
+        const entry = licenceIndex.find((item) => item.name === properties.name);
         if (entry !== undefined) {
           layer = entry.layer;
         }
@@ -1805,17 +1891,18 @@
       `<dd><a href="${escapeHtml(url)}" target="_blank" rel="noopener">Открыть на FactMaps</a></dd></div>`;
   }
 
-  // Кнопка попапа месторождения: переключает сайдбар на AI-ассистента и задаёт
-  // вопрос о поле. Имя поля уходит в data-атрибут (экранировано escapeHtml),
-  // клик ловится делегированным обработчиком initSodirPopupAskAi.
-  function popupAskAiButton(fieldName) {
-    const name = typeof fieldName === 'string' ? fieldName.trim() : '';
-    if (name.length === 0) {
+  // Кнопка попапа SODIR (лицензия/месторождение): переключает сайдбар на
+  // AI-ассистента и задаёт вопрос об объекте. Тип и имя уходят в data-атрибуты
+  // (экранировано escapeHtml), клик ловится делегированным обработчиком
+  // initSodirPopupAskAi.
+  function popupAskAiButton(type, name) {
+    const label = typeof name === 'string' ? name.trim() : '';
+    if (label.length === 0) {
       return '';
     }
     return `<div class="sodir-popup-actions">` +
-      `<button type="button" class="popup-ask-ai-btn" data-ask-field="${escapeHtml(name)}">` +
-      `Спросить у AI ассистента</button></div>`;
+      `<button type="button" class="popup-ask-ai-btn" data-ask-type="${escapeHtml(type)}" ` +
+      `data-ask-name="${escapeHtml(label)}">Спросить у AI ассистента</button></div>`;
   }
 
   function licencePopupHtml(properties) {
@@ -1826,7 +1913,9 @@
       popupRow('Фаза', props.phaseCurrent) +
       popupLink('Карта', props.factMapUrl);
     return `<div class="sodir-popup"><div class="sodir-popup-title">Лицензия ${escapeHtml(props.name || '')}</div>` +
-      `<dl class="sodir-popup-list">${rows}</dl></div>`;
+      `<dl class="sodir-popup-list">${rows}</dl>` +
+      popupAskAiButton('licence', props.name) +
+      `</div>`;
   }
 
   function fieldPopupHtml(properties) {
@@ -1837,7 +1926,7 @@
       popupRow('Углеводороды', props.hcType);
     return `<div class="sodir-popup"><div class="sodir-popup-title">Месторождение ${escapeHtml(props.fieldName || '')}</div>` +
       `<dl class="sodir-popup-list">${rows}</dl>` +
-      popupAskAiButton(props.fieldName) +
+      popupAskAiButton('field', props.fieldName) +
       `</div>`;
   }
 
@@ -1848,8 +1937,13 @@
     }
     if (state.toggle.checked) {
       state.layer.addTo(map);
-    } else {
-      map.removeLayer(state.layer);
+      return;
+    }
+    map.removeLayer(state.layer);
+    // Canvas-рендерер Leaflet держит на карте отдельным слоем: без явного снятия
+    // его <canvas> остаётся в DOM и после выключения чекбокса (нужен Ctrl+F5).
+    if (state.renderer) {
+      map.removeLayer(state.renderer);
     }
   }
 
@@ -1881,11 +1975,13 @@
   // один canvas вместо тысяч DOM-узлов SVG — карта не «подвисает» при отрисовке.
   function buildWellboreLayer(geojson) {
     const renderer = L.canvas({ padding: 0.5, pane: SODIR_WELLBORE_PANE });
+    sodirLayers.wellbores.renderer = renderer;
+    wellboreIndex = [];
     return L.geoJSON(geojson, {
       pointToLayer: (feature, latlng) => {
         const purpose = feature && feature.properties ? feature.properties.purpose : null;
         const color = wellboreColor(purpose);
-        return L.circleMarker(latlng, {
+        const marker = L.circleMarker(latlng, {
           renderer: renderer,
           radius: SODIR_WELLBORE_RADIUS,
           color: color,
@@ -1894,12 +1990,109 @@
           fillColor: color,
           fillOpacity: 0.85
         });
+        wellboreIndex.push({ lat: latlng.lat, lng: latlng.lng, latlng, layer: marker });
+        return marker;
       },
       onEachFeature: (feature, layer) => {
         layer.bindPopup(() => wellborePopupHtml(feature.properties));
         layer.on('click', () => selectSodirObject('wellbore', feature.properties, layer));
       }
     });
+  }
+
+  // Клик по кружку ствола ловим на контейнере карты в фазе захвата: canvas слоя
+  // пропускает DOM-события (pointer-events: none в style.css), поэтому без своего
+  // попадания ствол не выбрался бы. Фаза захвата даёт стволу приоритет над
+  // полигоном поля/лицензии, который лежит в пейне ниже и получил бы клик первым.
+  function initWellboreHitTest() {
+    if (wellboreHitTestBound) {
+      return;
+    }
+    const container = map.getContainer();
+    if (!container || typeof container.addEventListener !== 'function') {
+      return;
+    }
+    container.addEventListener('click', handleWellboreClick, true);
+    wellboreHitTestBound = true;
+  }
+
+  // Приоритет клика повторяет порядок отрисовки: устья, траектории и забои Volve
+  // лежат выше пейна стволов, а сайдбар и контролы карты — вообще не карта.
+  // Таким объектам клик отдаём как есть, свой перехват не делаем.
+  function isWellboreClickTarget(target) {
+    if (!target || typeof target.closest !== 'function') {
+      return false;
+    }
+    if (target.closest('.leaflet-popup-pane') !== null || target.closest('.leaflet-control') !== null) {
+      return false;
+    }
+    if (target.closest('.leaflet-map-pane') === null && target !== map.getContainer()) {
+      return false;
+    }
+    const pane = target.closest('.leaflet-pane');
+    const sodirPolygonPane = pane !== null && (
+      pane.classList.contains('leaflet-licences-pane') ||
+      pane.classList.contains('leaflet-fields-pane')
+    );
+    const interactive = Boolean(target.classList && target.classList.contains('leaflet-interactive'));
+    return !(interactive && !sodirPolygonPane);
+  }
+
+  // Ближайший к точке клика ствол в пределах радиуса кружка и допуска.
+  // Отбор по широте/долготе переводит в пиксели только точки из окна ±допуск:
+  // иначе все ~8 500 стволов пересчитывались бы на каждый клик.
+  function findWellboreAt(containerPoint) {
+    const limit = SODIR_WELLBORE_RADIUS + SODIR_WELLBORE_CLICK_TOLERANCE;
+    const cornerA = map.containerPointToLatLng(L.point(containerPoint.x - limit, containerPoint.y - limit));
+    const cornerB = map.containerPointToLatLng(L.point(containerPoint.x + limit, containerPoint.y + limit));
+    const latMin = Math.min(cornerA.lat, cornerB.lat);
+    const latMax = Math.max(cornerA.lat, cornerB.lat);
+    const lngMin = Math.min(cornerA.lng, cornerB.lng);
+    const lngMax = Math.max(cornerA.lng, cornerB.lng);
+
+    let found = null;
+    let best = limit * limit;
+    for (const entry of wellboreIndex) {
+      if (entry.lat < latMin || entry.lat > latMax || entry.lng < lngMin || entry.lng > lngMax) {
+        continue;
+      }
+      const screen = map.latLngToContainerPoint(entry.latlng);
+      const dx = screen.x - containerPoint.x;
+      const dy = screen.y - containerPoint.y;
+      const distance = dx * dx + dy * dy;
+      if (distance <= best) {
+        best = distance;
+        found = entry;
+      }
+    }
+    return found;
+  }
+
+  function handleWellboreClick(event) {
+    const state = sodirLayers.wellbores;
+    if (state.layer === null || !map.hasLayer(state.layer)) {
+      return;
+    }
+    if (!isWellboreClickTarget(event.target)) {
+      return;
+    }
+    const hit = findWellboreAt(map.mouseEventToContainerPoint(event));
+    if (hit === null) {
+      return;
+    }
+    // Клик наш: гасим его, иначе полигон под кружком откроет свою карточку.
+    if (typeof event.stopPropagation === 'function') {
+      event.stopPropagation();
+    }
+    // Событие ствола собираем в том же виде, что и Canvas-рендерер Leaflet:
+    // по latlng открывается попап (bindPopup), по клику — карточка в панели.
+    const containerPoint = map.latLngToContainerPoint(hit.latlng);
+    hit.layer.fire('click', {
+      originalEvent: event,
+      containerPoint,
+      layerPoint: map.containerPointToLayerPoint(containerPoint),
+      latlng: hit.latlng
+    }, true);
   }
 
   function buildSodirLayer(geojson, pane, style, popupBuilder, onFeature) {
@@ -1955,8 +2148,16 @@
       ]);
 
       if (licences !== null) {
+        licenceIndex = [];
         sodirLayers.licences.layer = buildSodirLayer(
-          licences, LICENCE_PANE, SODIR_LICENCE_STYLE, licencePopupHtml);
+          licences, LICENCE_PANE, SODIR_LICENCE_STYLE, licencePopupHtml,
+          (feature, layer) => {
+            const name = feature && feature.properties ? feature.properties.name : null;
+            if (typeof name === 'string' && name.length > 0) {
+              licenceIndex.push({ name, layer, properties: feature.properties });
+            }
+            layer.on('click', () => selectSodirObject('licence', feature.properties, layer));
+          });
         syncSodirLayer('licences');
       }
 
@@ -1976,6 +2177,7 @@
 
       if (wellbores !== null) {
         sodirLayers.wellbores.layer = buildWellboreLayer(wellbores);
+        initWellboreHitTest();
         syncSodirLayer('wellbores');
       }
     } catch (error) {
@@ -2447,6 +2649,14 @@
     }
     if (selectedSodir !== null) {
       const props = selectedSodir.properties || {};
+      if (selectedSodir.type === 'licence') {
+        // Лицензия объединяет несколько полей: точного field_name для фильтра
+        // выдачи нет, поэтому спрашиваем без фильтра по месторождению.
+        return {
+          text: `Расскажи о лицензии ${props.name || ''} на Норвежском шельфе: какие месторождения и открытия с ней связаны.`,
+          field: undefined
+        };
+      }
       if (selectedSodir.type === 'field') {
         return {
           text: `Расскажи о месторождении ${props.fieldName || ''} и его разработке.`,
@@ -2476,29 +2686,34 @@
     askQuestion(prompt.text, { field: prompt.field });
   }
 
-  // Вопрос о месторождении из попапа карты SODIR: тот же путь, что и у кнопки
-  // «Спросить AI об объекте», но имя поля приходит из data-атрибута кнопки.
-  function askAiAboutField(fieldName) {
-    const name = String(fieldName || '').trim();
-    if (name.length === 0) {
+  // Вопрос об объекте SODIR из попапа карты: тот же путь, что и у кнопки
+  // «Спросить AI об объекте», но тип и имя приходят из data-атрибутов кнопки.
+  function askAiAboutSodir(type, name) {
+    const label = String(name || '').trim();
+    if (label.length === 0) {
       return;
     }
     if (map && typeof map.closePopup === 'function') {
       map.closePopup();
     }
-    const question = `Расскажи о месторождении ${name} и его разработке.`;
+    const isLicence = type === 'licence';
+    const question = isLicence
+      ? `Расскажи о лицензии ${label} на Норвежском шельфе: какие месторождения и открытия с ней связаны.`
+      : `Расскажи о месторождении ${label} и его разработке.`;
     activateTab('ai');
     openPanel();
     const input = el('chat-input');
     if (input !== null) {
       input.value = question;
     }
-    askQuestion(question, { field: name });
+    // Фильтр по месторождению задаётся только для поля: лицензия охватывает
+    // несколько месторождений, и одного field_name для неё не существует.
+    askQuestion(question, isLicence ? undefined : { field: label });
   }
 
   // Делегированный обработчик кнопок «Спросить у AI ассистента» в попапах
-  // месторождений: попапы Leaflet создаются динамически, поэтому ловим клик
-  // на уровне документа, а имя поля читаем из data-ask-field.
+  // SODIR: попапы Leaflet создаются динамически, поэтому ловим клик на уровне
+  // документа, а тип и имя объекта читаем из data-ask-type / data-ask-name.
   function initSodirPopupAskAi() {
     if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') {
       return;
@@ -2514,7 +2729,7 @@
       if (typeof event.preventDefault === 'function') {
         event.preventDefault();
       }
-      askAiAboutField(button.getAttribute('data-ask-field'));
+      askAiAboutSodir(button.getAttribute('data-ask-type'), button.getAttribute('data-ask-name'));
     });
   }
 

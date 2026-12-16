@@ -16,7 +16,7 @@
         <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 22a7 7 0 0 0 7-7c0-2-1-3.9-3-5.5s-3.5-4-4-6.5c-.5 2.5-2 4.9-4 6.5C6 11.1 5 13 5 15a7 7 0 0 0 7 7z"/></svg>
         <span class="brand-name">GeoPulse</span>
       </a>
-      <span class="subtitle">Месторождение Volve — о проекте</span>
+      <span class="subtitle">GeoPulse — о проекте</span>
     </div>
     <nav class="topnav" aria-label="Основная навигация">
       <a href="/">Карта</a>
@@ -39,14 +39,24 @@
     <section class="card">
       <h2>Что это</h2>
       <p>
-        GeoPulse — демонстрационная веб-система мониторинга добычи нефти. На карте показаны
-        семь скважин месторождения <strong>Volve</strong> (норвежский шельф, Северное море):
-        устья, траектории стволов и забои. По каждой скважине строится помесячный график
-        добычи нефти и воды; доступны сводные отчёты в Excel и CSV.
+        GeoPulse — интерактивная ГИС- и AI-аналитика норвежского континентального шельфа
+        (Norwegian Continental Shelf). На карте совмещены телеметрия и траектории стволов
+        месторождения <strong>Volve</strong> (норвежский сектор Северного моря) и открытые
+        данные <strong>SODIR</strong>: активные лицензии, контуры месторождений и устья
+        примерно 8 500 стволов скважин. По скважинам и месторождениям строятся помесячные
+        графики добычи нефти и воды, доступны сводные отчёты в Excel и CSV.
       </p>
       <p>
-        Система построена как событийный пайплайн: данные импортируются через Apache Kafka,
-        хранятся в PostgreSQL и ClickHouse, а фронтенд получает готовые агрегаты через REST API.
+        Добыча прогнозируется гибридной моделью: детерминированные методы (падающая кривая
+        Арпса и характеристики вытеснения) работают вместе с ML-моделью <strong>CatBoost</strong>,
+        экспортированной в ONNX.
+      </p>
+      <p>
+        Рядом с картой встроен <strong>RAG AI-ассистент</strong>: он отвечает на вопросы
+        о месторождениях, геологии, лицензиях и добыче строго по найденным фрагментам
+        документов и указывает источники. Система построена как событийный пайплайн: данные
+        импортируются через Apache Kafka, хранятся в PostgreSQL, ClickHouse и Qdrant,
+        а фронтенд получает готовые агрегаты через REST API.
       </p>
     </section>
 
@@ -57,37 +67,61 @@
         (совместно с партнёрами по лицензии) под открытой лицензией
         <em>Equinor Open Data Licence</em> (CC BY-NC-SA 4.0). Источник:
         <a href="https://www.equinor.com/energy/volve-data-sharing">equinor.com/energy/volve-data-sharing</a>.
+        Из набора берутся архив <strong>Production data</strong> (суточная добыча по скважинам),
+        текстовые выгрузки траекторий из <strong>WellWellbore</strong> (координаты и
+        инклинометрия стволов) и повествовательные отчёты (Discovery report, Volve PUD,
+        Well Summary).
       </p>
       <p>
-        Из набора берутся две части: архив <strong>Production data</strong> (суточная добыча
-        по скважинам) и текстовые выгрузки траекторий из <strong>WellWellbore</strong>
-        (координаты и инклинометрия стволов). Данные используются без изменения;
-        конвертация координат из ED50/UTM31N в WGS84 выполняется в приложении.
+        Второй источник — <strong>SODIR Open Data</strong> (Norwegian Offshore Directorate):
+        контуры месторождений, полигоны активных лицензий (пересчёт координат из ED50
+        в WGS84), реестр стволов скважин, помесячная добыча по месторождениям и
+        геологические описания месторождений.
+      </p>
+      <p>
+        Инженерные отчёты в форматах PDF и TXT (Discovery_report.pdf, Volve PUD.pdf,
+        Well Summary), а также описания месторождений SODIR индексируются в векторной
+        базе для RAG-ассистента. Данные используются без изменения; конвертация координат
+        из ED50/UTM31N в WGS84 выполняется в приложении.
       </p>
     </section>
 
     <section class="card">
       <h2>Архитектура</h2>
-      <pre class="diagram">Excel + WITSML (данные Volve)
-               │
-               ▼
-      Ingestion.Service (парсер/издатель)
-               │
-               ▼
-        Kafka (production-daily)
-               │
-               ├──► Consumer ──► PostgreSQL 17 (wells, daily_production,
-               │    (идемпотентно) well_trajectories)
-               │
-               └──► CHIngest ──► ClickHouse 24.8 gp.production_daily
-                    (ошибки →     [ReplacingMergeTree]
-                     DLQ)
+      <pre class="diagram">      Excel + WITSML (Volve)            CSV-таблицы SODIR + геометрии,
+               │                        инженерные PDF/TXT-отчёты
+               ▼                                    │
+      Ingestion.Service (--source volve)            ▼
+               │                        Ingestion.Service (--source sodir)
+               ▼                                    │
+      Kafka (production-daily)                      ▼
+               │                        Kafka (sodir-ingest)
+               │                                    │
+               ├──► Consumer ──► PostgreSQL 17      ├──► SodirConsumer ──► PostgreSQL 17
+               │   (идемпотентно) wells,            │    (upsert)  sodir_wellbores,
+               │   daily_production,                │              sodir_fields,
+               │   well_trajectories,               │              sodir_licences
+               │                                    │              (geometry_geojson jsonb,
+               │                                    │               без PostGIS)
+               │                                    │
+               └──► CHIngest ──► ClickHouse 24.8    └──► SodirCHIngest ──► ClickHouse 24.8
+                    (ошибки →  gp.production_daily       (ошибки →  gp.field_production_monthly
+                      DLQ)  [ReplacingMergeTree]           DLQ)  [ReplacingMergeTree]
+                                                    │
+                                                    └──► Qdrant geopulse_docs
+                                                         (чанки описаний, bge-m3, 1024d)
 
-ClickHouse gp.production_daily ──► GeoPulse.WebAPI (REST + статика web/)
-                                   агрегация помесячной добычи на лету (FINAL)
-                                             │
-                                             ▼
-                                   Фронт web/ (Leaflet + ECharts)
+ PostgreSQL 17 + ClickHouse 24.8 + Qdrant
+              │
+              ▼
+    GeoPulse.WebAPI (REST + статика web/)
+       ├──► агрегация помесячной добычи на лету (FINAL)
+       └──► RAG-чат: Microsoft.Extensions.AI
+            ├─ эмбеддинги bge-m3 ──► поиск в Qdrant geopulse_docs
+            └─ LLM: Ollama qwen3:8b (локально) / DeepSeek (прод)
+              │
+              ▼
+    Фронт web/: Leaflet (GeoJSON-слои из jsonb) + ECharts + панель AI-ассистента
 </pre>
     </section>
 
@@ -96,11 +130,20 @@ ClickHouse gp.production_daily ──► GeoPulse.WebAPI (REST + статика 
       <ul class="stack">
         <li>ASP.NET Core (.NET 10) — REST API и раздача статического фронта;</li>
         <li>EF Core — доступ к PostgreSQL и миграции;</li>
-        <li>PostgreSQL — точечные данные (скважины, суточная добыча, траектории);</li>
-        <li>ClickHouse — сырые события и помесячные агрегаты аналитики;</li>
-        <li>Apache Kafka — событийная шина между импортом и потребителями;</li>
+        <li>PostgreSQL 17 — скважины Volve, суточная добыча, траектории, справочники SODIR
+            и GeoJSON-полигоны (контуры месторождений, полигоны лицензий) в полях jsonb,
+            без PostGIS;</li>
+        <li>ClickHouse 24.8 — сырые события и помесячные агрегаты аналитики;</li>
+        <li>Apache Kafka — событийная шина (топики production-daily для Volve
+            и sodir-ingest для SODIR);</li>
+        <li>Qdrant — векторная база для RAG (коллекция geopulse_docs, эмбеддинги bge-m3,
+            1024 измерения);</li>
+        <li>Microsoft.Extensions.AI — эмбеддинги bge-m3 и LLM (локально Ollama qwen3:8b,
+            в продакшене DeepSeek);</li>
+        <li>CatBoost + ONNX Runtime — ML-модель в гибридном прогнозе добычи и обводнённости;</li>
         <li>ClosedXML — генерация отчётов Excel;</li>
-        <li>Leaflet и ECharts — карта и графики (локальные vendor-файлы, без CDN).</li>
+        <li>Leaflet и ECharts — карта (GeoJSON-слои из jsonb) и графики (локальные
+            vendor-файлы, без CDN); вся конфигурация рассчитана на VPS с 3 ГБ RAM.</li>
       </ul>
     </section>
 

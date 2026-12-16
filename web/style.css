@@ -108,20 +108,26 @@
   display: none !important;
 }
 
-html {
+/* Высота «ровно в экран» и запрет прокрутки нужны только странице карты
+   (body.map-page в index.html): остальные страницы (about.html, forecast.html,
+   reports.html) должны прокручиваться обычным образом. */
+html:has(body.map-page) {
   height: 100%;
 }
 
 body {
-  display: flex;
-  flex-direction: column;
-  height: 100vh;
-  overflow: hidden;
   font-family: var(--font);
   color: var(--text);
   background: var(--bg);
   font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
+}
+
+body.map-page {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  overflow: hidden;
 }
 
 a {
@@ -365,6 +371,17 @@ a:hover {
 #map.data-pending .leaflet-marker-pane,
 #map.data-pending .leaflet-tooltip-pane {
   opacity: 0;
+}
+
+/* Canvas стволов SODIR (пейн wellbores, z-index 230) — один <canvas> на всю карту.
+   Leaflet вешает обработчики клика на само полотно, поэтому по умолчанию оно
+   перехватывает всю карту и не даёт кликнуть по полигонам лицензий (210) и
+   месторождений (220), лежащим ниже. pointer-events: none пропускает клики сквозь
+   пустые места полотна к полигонам, а попадание по кружку ствола app.js считает
+   по координатам (initWellboreHitTest) — SVG-полигон кликов не теряет. */
+#map .leaflet-wellbores-pane,
+#map .leaflet-wellbores-pane canvas {
+  pointer-events: none;
 }
 
 /* ------------------------------------------------------------------ */
