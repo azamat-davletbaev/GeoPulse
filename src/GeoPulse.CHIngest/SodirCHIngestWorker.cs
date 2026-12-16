@@ -133,6 +133,11 @@ namespace GeoPulse.CHIngest
                     }
 
                     session.Counters.Received++;
+
+                    // Спан обработки сообщения: родитель — контекст из заголовков Kafka.
+                    using var activity = KafkaTelemetry.StartConsumerActivity(
+                        topic, result.Message.Headers, result.Message.Key);
+
                     var classification = SodirEventClassifier.Classify(result.Message.Value);
                     await HandleAsync(session, classification, result, stoppingToken);
                 }

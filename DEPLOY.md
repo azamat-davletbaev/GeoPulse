@@ -292,21 +292,22 @@ Postgres `256m`, Kafka heap `-Xmx384m` (контейнер `768m`), ClickHouse `
 каждый .NET-сервис `256m` (`consumer`, `chingest`, `webapi`), Caddy `64m`. При нехватке памяти OOM-killer убьёт контейнер,
 `restart: unless-stopped` его поднимет. Если OOM повторяется — уменьшите лимиты
 ClickHouse/Kafka или число одновременных .NET-сервисов в пике.
-Полная таблица по всем 10 сервисам — раздел 7.1.
+Полная таблица по всем 11 сервисам — раздел 7.1.
 
 Дополнительно ClickHouse ограничен **изнутри** ≈ 600 МиБ
 (`max_server_memory_usage` в `observability/clickhouse/max_server_memory_usage.xml`):
 при превышении сервер отказывает тяжёлым запросом (`Code: 241`), а не падает от OOM-killer.
 
-Профиль наблюдаемости (раздел 7) добавляет ещё `256m` (Prometheus), `192m` (Grafana)
-и `64m` (node-exporter) — итого до `512 МБ` сверх основного стека, поэтому на 2 ГБ
-его включают по требованию, а не постоянно.
+Профиль наблюдаемости (раздел 7) добавляет ещё `256m` (Prometheus), `192m` (Grafana),
+`64m` (node-exporter) и `256m` (Jaeger) — итого до `768 МБ` сверх основного стека,
+поэтому на 2 ГБ его включают по требованию, а не постоянно (Jaeger к тому же можно
+поднимать отдельно, только на время разбора трейсов).
 
 ---
 
 ## 7. Мониторинг (профиль `observability`)
 
-Prometheus + Grafana + node-exporter объявлены в `docker-compose.prod.yml` с
+Prometheus + Grafana + node-exporter (+ Jaeger для трейсинга) объявлены в `docker-compose.prod.yml` с
 profiles: `observability`, поэтому **обычный `docker compose up -d` их не
 поднимает**, а `deploy.sh` про них не знает (его `CORE_CONTAINERS` — ровно 7
 сервисов основного состава).
@@ -318,8 +319,8 @@ docker compose -f docker-compose.prod.yml --profile observability up -d
 docker compose -f docker-compose.prod.yml --profile observability ps
 
 # остановить и убрать ТОЛЬКО контейнеры профиля (тома promdata/grafana_data остаются)
-docker compose -f docker-compose.prod.yml stop prometheus grafana node-exporter
-docker compose -f docker-compose.prod.yml rm -f prometheus grafana node-exporter
+docker compose -f docker-compose.prod.yml stop prometheus grafana node-exporter jaeger
+docker compose -f docker-compose.prod.yml rm -f prometheus grafana node-exporter jaeger
 ```
 
 > `docker compose ... down` для остановки мониторинга не используйте: `down`
@@ -342,6 +343,23 @@ Datasource `Prometheus` создаётся автоматически из
 `observability/grafana/provisioning/datasources/prometheus.yml`.
 Готовый дашборд по хосту: Dashboards → Import → ID `1860` (Node Exporter Full),
 datasource — Prometheus.
+
+**Трейсинг (Jaeger, по требованию).** Распределённая трассировка OpenTelemetry
+компилируется в Release-образы: `consumer`, `chingest`, `webapi` и `ingestion` шлют
+OTLP-спаны на `http://jaeger:4317` (`OpenTelemetry__OtlpEndpoint` в compose). Спаны
+покрывают HTTP (AspNetCore/HttpClient), PostgreSQL (`Npgsql.OpenTelemetry`), ClickHouse
+(`ClickHouse.Client`), RAG/MCP (`GeoPulse.AI`) и Kafka (`GeoPulse.Kafka`: `traceparent`/
+`tracestate` пробрасываются в заголовках сообщений от ingestion до консьюмеров).
+
+Контейнер `jaeger` (`jaegertracing/all-in-one:1.62`, `mem_limit: 256m`) — тоже в
+профиле `observability`; пока он не запущен, OTLP-экспортёр молча теряет батчи и не
+роняет сервисы. UI слушает только loopback сервера:
+
+```bash
+docker compose -f docker-compose.prod.yml --profile observability up -d jaeger
+# на своей машине: SSH-туннель, затем http://127.0.0.1:16686
+ssh -L 16686:127.0.0.1:16686 deploy@<SERVER_IP>
+```
 
 `/metrics` наружу не отдаётся: в `Caddyfile` для обоих сайтов добавлен
 `respond @metrics 404`, публичный `/health` не изменён.
@@ -380,9 +398,10 @@ free -m
 | 8 | `prometheus` | `geopulse-prometheus` | `256m` | `observability` | TSDB на 7 дней ретеншна, ~10 таргетов |
 | 9 | `grafana` | `geopulse-grafana` | `192m` | `observability` | UI + provisioning, дашборды без тяжёлых плагинов |
 | 10 | `node-exporter` | `geopulse-node-exporter` | `64m` | `observability` | экспортёр почти не потребляет память |
+| 11 | `jaeger` | `geopulse-jaeger` | `256m` | `observability` | all-in-one с in-memory хранилищем трейсов; UI на loopback |
 
 **Итог:** основной стек — `2624m` (~2.56 ГБ) лимитов; с профилем
-`observability` — `3136m` (~3.06 ГБ). Сумма потолков выше объёма RAM намеренно:
+`observability` — `3392m` (~3.31 ГБ). Сумма потолков выше объёма RAM намеренно:
 контейнеры не выбирают лимит целиком, а сумма даёт запас на пики без OOM.
 
 Проверка лимитов на сервере:

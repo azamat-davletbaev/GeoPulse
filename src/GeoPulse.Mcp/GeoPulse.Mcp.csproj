@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>GeoPulse.Mcp</RootNamespace>
+  </PropertyGroup>
+
+  <!-- ASP.NET Core shared framework нужен для hosting-расширений MCP (AddMcpServer/MapMcp),
+       IHttpClientFactory (1C OData) и DI без подключения веб-хоста. -->
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\GeoPulse.Core\GeoPulse.Core.csproj" />
+    <ProjectReference Include="..\GeoPulse.AI\GeoPulse.AI.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Единые AI-абстракции (AIFunctionFactory) — версия выровнена с GeoPulse.AI. -->
+    <PackageReference Include="Microsoft.Extensions.AI" Version="10.11.1" />
+    <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.4.1" />
+  </ItemGroup>
+
+</Project>

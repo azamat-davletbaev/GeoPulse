@@ -138,6 +138,11 @@ namespace GeoPulse.CHIngest
 
                     counters.Received++;
 
+                    // Спан обработки сообщения: родитель — контекст из заголовков Kafka
+                    // (его внедрил ingestion), потомки — ClickHouse и резолв well_id в PostgreSQL.
+                    using var activity = KafkaTelemetry.StartConsumerActivity(
+                        topic, result.Message.Headers, result.Message.Key);
+
                     var classification = EventClassifier.Classify(result.Message.Value);
 
                     switch (classification.Kind)

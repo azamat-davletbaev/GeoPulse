@@ -8,15 +8,17 @@ GeoPulse — демонстрационная веб-система монито
 
 ## Стек
 
-- **.NET 10** — ASP.NET Core Web API (`GeoPulse.WebAPI`) и три консольных сервиса (`Consumer`, `CHIngest`, `Ingestion.Service`)
+- **.NET 10** — ASP.NET Core Web API (`GeoPulse.WebAPI`) с in-process MCP-сервером (`GeoPulse.Mcp`, `/mcp`) и три консольных сервиса (`Consumer`, `CHIngest`, `Ingestion.Service`)
 - **PostgreSQL 17** — справочник скважин, суточная добыча, координаты устьев, траектории, забой
 - **ClickHouse 24.8** — сырые суточные события (`ReplacingMergeTree`); помесячная аналитика агрегируется на лету
 - **Apache Kafka 4.0** (KRaft, один узел) — шина между импортом и двумя потребителями, DLQ для ошибок
 - **EF Core 10** + `Npgsql` — модель PostgreSQL и миграции
-- **ClickHouse.Client**, **Confluent.Kafka**, **ExcelDataReader**, **ClosedXML**, **Swashbuckle**
+- **ClickHouse.Client**, **Confluent.Kafka**, **ExcelDataReader**, **ClosedXML**, **Swashbuckle**, **ModelContextProtocol.AspNetCore** (MCP Streamable HTTP/SSE)
 - **CatBoost** (офлайн-обучение в Python) → **ONNX** + **Microsoft.ML.OnnxRuntime** (инференс в .NET) — гибридный прогноз добычи (Арпс+ВНФ + ML)
 - **Leaflet** + **ECharts** — карта и графики (локальные vendor-файлы, без CDN)
-- **Qdrant** + **Microsoft.Extensions.AI** — векторный поиск и RAG по описаниям месторождений SODIR; локально Ollama (`qwen3:8b`, `bge-m3`, профиль `local-ai`, ROCm), в проде DeepSeek + OpenAI-совместимый embedding
+- **Qdrant** + **Microsoft.Extensions.AI** — векторный поиск и RAG по описаниям месторождений SODIR; локально Ollama (`qwen3:8b`, `bge-m3`, профиль `local-ai`, ROCm), в проде DeepSeek + self-hosted CPU-эмбеддер `embeddings` (`llama.cpp server`, `bge-m3-Q4_K_M.gguf`, 1024d, OpenAI-совместимый `/v1/embeddings`)
+- **MCP + 1C:Enterprise** — `GeoPulse.Mcp` (5 read-only инструментов) и OData-клиент 1C (`GET`, allow-list, `$top=20`, таймаут 5 с) со встроенным mock-провайдером
+- **Observability** — Prometheus + Grafana (профиль `observability`): латентность RAG, токены LLM, вызовы MCP-инструментов; распределённая трассировка OpenTelemetry (OTLP → Jaeger, `jaeger` в профиле `observability`)
 - **Docker Compose**, **Caddy 2.8** (авто-HTTPS), **GitHub Actions** (CI/CD, образы в ghcr.io)
 
 ## Возможности
@@ -27,6 +29,8 @@ GeoPulse — демонстрационная веб-система монито
 - **Гибридный прогноз добычи (промышленный стандарт)**: кривые падения Арпса (DCA) + характеристика вытеснения по ВНФ (метод Назарова–Сипачёва) с расчётом остаточных извлекаемых запасов (ОИЗ) до экономического предела (обводнённость 98% / 5 м³/сут) и Physics-Informed CatBoost → ONNX. Расчёт в среднесуточном дебите работающей скважины (м³/сут), правило остановленного фонда (нулевой базовый прогноз без «воскрешения»), режимы «ретропрогноз» и «от конца истории» (`GET /api/forecast?mode=&cutoffDate=`). Два графика (динамика добычи и полулогарифмическая характеристика вытеснения на всей истории разработки) и карточка промысловых показателей со сравнением точности Арпс+ВНФ и CatBoost; базовые участки тренда — окно аппроксимации Арпса и участок ВНФ — выбираются интерактивными ползунками с пересчётом параметров и ОИЗ на сервере.
 - **REST API**: скважины, карточка скважины, страница суточной добычи с фильтром по датам и пагинацией, траектория в WGS84, аналитика из ClickHouse, Swagger, `/health`.
 - **SODIR + RAG**: загрузка открытых данных SODIR (`data/sodir/`) в отдельный контур Kafka → PostgreSQL/ClickHouse; справочник стволов, помесячная добыча по месторождениям и поиск по описаниям месторождений (`GET /api/documents/search`, `POST /api/documents/ask`).
+- **MCP + 1C:Enterprise**: встроенный MCP-сервер `/mcp` (Streamable HTTP/SSE) с пятью read-only инструментами (`get_wells_by_field`, `get_production_metrics`, `get_production_forecast`, `get_1c_warehouse_stock`, `get_1c_maintenance_orders`); интеграция с 1C:Enterprise по OData HTTP `GET` (allow-list сущностей, `$top=20`, таймаут 5 с) или встроенный `MockOneCClient`, если `OneC:BaseUrl` пуст. Те же инструменты доступны AI-ассистенту через Tool Calling (`POST /api/documents/ask`, не более 3 итераций вызова инструментов) с раздельными ссылками на источники: `[БД GeoPulse]` и `[1С]`.
+- **Наблюдаемость RAG/MCP**: Prometheus (`GET /metrics`) и Grafana (профиль `observability`, дашборд `GeoPulse AI / RAG / MCP`) — латентность RAG и его шагов, расход токенов LLM, вызовы MCP-инструментов (`geopulse_rag_*`, `geopulse_llm_tokens_total`, `geopulse_mcp_tool_calls_total`).
 - **Событийный импорт**: Excel + текстовые выгрузки WITSML → Kafka → PostgreSQL/ClickHouse, идемпотентная запись, DLQ с причинами отказов.
 - **Эксплуатация**: `docker compose`-стек с healthcheck'ами, деплой по SSH с health-gate и откатом по тегу образа, скрипт бэкапа PostgreSQL.
 
@@ -46,6 +50,9 @@ SODIR:  data/sodir/*.csv ──▶ Ingestion.Service (--source sodir) ──▶ 
 ClickHouse gp.production_daily (FINAL) ──▶ WebAPI (помесячная агрегация на лету)
 PostgreSQL public.* ──▶ WebAPI ──▶ web/ (Leaflet + ECharts) ──▶ Caddy
 Qdrant geopulse_docs ──▶ WebAPI (RAG: /api/documents/*)
+CHIngest / WebAPI ──▶ embeddings (llama.cpp server, bge-m3-Q4_K_M, 1024d)
+WebAPI (/mcp + Tool Calling) ──▶ GeoPulse.Mcp ──▶ PostgreSQL / ClickHouse / 1C:Enterprise (OData) / Mock
+WebAPI /metrics ──▶ Prometheus ──▶ Grafana (RAG / LLM / MCP)
 ```
 
 Подробно — сервисы, обоснование двух хранилищ, формат сообщений и партиционирование: [docs/architecture.md](docs/architecture.md).
@@ -88,4 +95,4 @@ dotnet run --project src/GeoPulse.Ingestion.Service -- --source all    # оба 
 
 Публичный стенд: <https://geopulse-demo.duckdns.org> (домен задаётся в `.env` как `DOMAIN`).
 
-Последняя сверка с кодом: 2026-12-14
+Последняя сверка с кодом: 2026-12-16

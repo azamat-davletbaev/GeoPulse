@@ -15,6 +15,8 @@
 | `src/GeoPulse.ClickHouse/ClickHouseSchema.cs` | DDL базы `gp` и её таблиц — один источник для CHIngest |
 | `src/GeoPulse.Infrastructure/WellIds/WellIdCache.cs` | резолв `npdWellBoreCode → well_id` с кэшем (общий для Consumer и CHIngest) |
 | `src/GeoPulse.WebAPI/Analytics/*`, `Reports/*`, `Health/*`, контроллеры | что читает API, из какого хранилища |
+| `src/GeoPulse.Mcp/*` (`Mcp/GeopulseToolSet.cs`, `Mcp/ServiceCollectionExtensions.cs`, `Tools/*.cs`, `OneC/*.cs`, `Options/OneCOptions.cs`, `Ports/*.cs`, `Telemetry/McpToolTelemetry.cs`) | 5 read-only MCP-инструментов, `IOneCClient` (`OneCClient` / `MockOneCClient`), порты Hexagonal, `AddGeoPulseMcp` |
+| `src/GeoPulse.WebAPI/Mcp/*`, `Observability/GeoPulseMeterBridge.cs`, `Program.cs` | адаптеры MCP-портов, `MapMcp("/mcp")`, `/metrics` и мост метрик RAG/MCP в Prometheus |
 | `src/GeoPulse.Core/Events/*` | конверт и поля событий, `schemaVersion`, причины DLQ |
 | `Caddyfile`, `.github/workflows/*.yml` | входная точка TLS и CI/CD |
 
@@ -44,8 +46,15 @@ flowchart LR
 
     API[GeoPulse.WebAPI] -->|"скважины, суточная добыча, траектории"| PG
     API -->|"RAG /api/documents/*"| QD
+    API -->|"эмбеддинги /v1/embeddings"| EMB[embeddings<br/>llama.cpp + bge-m3-Q4_K_M]
+    API -->|"function invocation: 5 read-only tools"| MCP[GeoPulse.Mcp]
+    MCP -->|"порты GeoPulse (PG/ClickHouse/ForecastService)"| PG
+    MCP --> CH
+    MCP -->|"OData HTTP GET: allow-list, $top=20, 5s"| ONEC["1C:Enterprise<br/>или MockOneCClient"]
+    MCPCLIENT["внешний MCP-клиент<br/>(Claude Desktop / Cursor / Cline)"] -->|"POST /mcp<br/>Streamable HTTP/SSE"| API
     WEB["web/ — Leaflet + ECharts<br/>(статика из WebAPI)"] -->|"fetch /api/*"| API
     CADDY[Caddy] -->|"reverse_proxy webapi:5146"| API
+    PROM[Prometheus] -->|"scrape /metrics"| API
 ```
 
 Текстовый эквивалент — в `README.md` (раздел «Архитектура»); здесь диаграмма не дублируется.
@@ -58,16 +67,18 @@ flowchart LR
 | `GeoPulse.Consumer` | Volve: Kafka `production-daily` (группа `geopulse-consumer`), `Kafka:BatchSize` (по умолчанию 500); SODIR: `sodir-ingest` (группа `geopulse-sodir-consumer`, второй hosted service `SodirConsumerWorker`) | PostgreSQL: `wells` (upsert по `npd_well_bore_code`), `daily_production` (`ON CONFLICT (well_id, date) DO NOTHING`), `well_trajectories` (`ON CONFLICT (well_id, md) DO NOTHING`), `well_trajectory_meta` (upsert по `well_id`), `sodir_wellbores` (`ON CONFLICT (npd_well_bore_code) DO UPDATE`), `sodir_fields` / `sodir_licences` (справочники и геометрия `geometry_geojson jsonb`, `ON CONFLICT DO UPDATE`), `sodir_wellbore_formation_tops`; Kafka `production-daily-dlq` / `sodir-ingest-dlq` | «Точечное» хранилище: на старте сам применяет EF Core миграции (`db.Database.MigrateAsync`), затем идемпотентно переносит события в PostgreSQL. |
 | `GeoPulse.CHIngest` | Volve: Kafka `production-daily` (группа `geopulse-chingest`), PostgreSQL `wells` через общий `WellIdCache` (первый запрос читает справочник целиком, промах уточняется точечным `SELECT id`); SODIR: `sodir-ingest` (группа `geopulse-sodir-chingest`, второй hosted service `SodirCHIngestWorker`) | ClickHouse: `gp.wells`, `gp.production_daily`, `gp.field_production_monthly` (движок `ReplacingMergeTree`); Qdrant `geopulse_docs` (чанкинг описаний + эмбеддинги); Kafka `production-daily-dlq` / `sodir-ingest-dlq` | Второй независимый читатель того же топика: складывает сырые суточные события в колоночную БД для аналитики; SODIR-контур пишет помесячную добычу в ClickHouse и индексирует описания месторождений в Qdrant. События `well.trajectory` распознаёт, но в ClickHouse не пишет (геометрия — не таймсерия). Схему создаёт через `ClickHouseSchema.EnsureAsync`. |
 | `GeoPulse.WebAPI` | PostgreSQL: `wells`, `well_locations`, `well_trajectory_meta`, `daily_production`, `well_trajectories`, `sodir_licences` / `sodir_fields` (геометрии `geometry_geojson`); ClickHouse `gp.production_daily FINAL` (помесячные суммы считаются на лету, `GROUP BY well_id, year, month`) | Ничего (read-only); отдаёт статику `web/` (`UseStaticFiles`), `/swagger` и GeoJSON слоёв SODIR (`GET /api/sodir/licences`, `GET /api/sodir/fields`) | Единая точка входа для клиента: REST API + раздача фронтенда. |
+| `GeoPulse.Mcp` (библиотека в процессе `WebAPI`, отдельного контейнера нет) | PostgreSQL (`wells`, `sodir_wellbores` через репозитории `GeoPulse.Core`), ClickHouse (`gp.production_daily`, `gp.field_production_monthly` через порты, реализованные в `WebAPI`), существующий `ForecastService` (ONNX); 1C:Enterprise по OData HTTP GET | Ничего (read-only) | 5 read-only инструментов для LLM и внешних MCP-клиентов; in-process MCP-сервер (`/mcp`, Streamable HTTP/SSE); 1C-интеграция с allow-list и mock-фолбэком. Подробно — раздел 2.3. |
 | `postgres` (`postgres:17-alpine`) | — | — | Точечные данные, справочники, уникальные ограничения. |
 | `clickhouse` (`clickhouse/clickhouse-server:24.8`) | — | — | Сырые суточные события; помесячная аналитика агрегируется из них на лету. |
 | `qdrant` (`qdrant/qdrant:latest`, gRPC 6334 / HTTP 6333) | — | — | Векторное хранилище RAG: коллекция `geopulse_docs` (1024 измерения, Cosine). Только внутренняя сеть, порты наружу не публикуются. |
+| `embeddings` (`ghcr.io/ggml-org/llama.cpp:server`, `/v1/embeddings` на 8080) | — | — | Самостоятельный CPU-эмбеддер RAG: `bge-m3-Q4_K_M.gguf` (1024 dims, `--pooling cls`), `mem_limit: 550m`. Веса (~420 МиБ) скачиваются один раз в том `embeddings_data` при первом старте. Только внутренняя сеть (`chingest`/`webapi` ходят на `http://embeddings:8080/v1`). В локальном `docker-compose.yml` его нет — там Ollama (профиль `local-ai`). |
 | `kafka` (`apache/kafka:4.0.0`, один узел KRaft: `KAFKA_PROCESS_ROLES=broker,controller`) | — | — | Шина между импортом и двумя читателями. |
 | `kafka-ui` (`provectuslabs/kafka-ui:latest`, порт 8080) | — | — | Только локальная разработка (`docker-compose.yml`); в прод-стек не входит. |
 | `caddy` (`caddy:2.8-alpine`) | — | — | Единственный контейнер, смотрящий наружу (80/443): TLS Let's Encrypt для `DOMAIN` плюс резервный вход по `http://{$FALLBACK_IP}`. Проксирует всё на `webapi:5146`. |
 
 ### 2.1 Почему ingestion не пишет в БД
 
-`IngestionService` вообще не содержит ссылки на `GeoPulse.Infrastructure` (см. `GeoPulse.Ingestion.Service.csproj` — только `GeoPulse.Core`, `Confluent.Kafka`, `ExcelDataReader`). Это осознанное разделение: парсер знает только формат файлов и формат событий, а схему БД знают потребители. Отсюда же следует, что повторный запуск ingestion безопасен и не требует миграций.
+`IngestionService` вообще не содержит ссылки на `GeoPulse.Infrastructure` (см. `GeoPulse.Ingestion.Service.csproj` — `GeoPulse.Core`, `GeoPulse.Messaging` (только `KafkaTelemetry`), `Confluent.Kafka`, `ExcelDataReader`). Это осознанное разделение: парсер знает только формат файлов и формат событий, а схему БД знают потребители. Отсюда же следует, что повторный запуск ingestion безопасен и не требует миграций.
 
 ### 2.2 Общие библиотеки (без дублирования между сервисами)
 
@@ -76,8 +87,35 @@ flowchart LR
 | `GeoPulse.Messaging` | `EventClassifier` (разбор конверта: `eventType`/`schemaVersion`, десериализация данных, причина отбраковки) и `DlqPublisher` (публикация в DLQ с заголовками `reason`/`source-topic`) | `Consumer`, `CHIngest` |
 | `GeoPulse.ClickHouse` | `ClickHouseSchema`: DDL базы `gp` и двух таблиц + идемпотентное `EnsureAsync` | `CHIngest`, `WebAPI` (имена таблиц), тесты |
 | `GeoPulse.Infrastructure/WellIds` | `WellIdCache` — реализация `IWellIdResolver` (кэш положительных результатов, промах уточняется запросом) | `Consumer`, `CHIngest` |
+| `GeoPulse.Mcp` | `GeopulseToolSet` — 5 read-only инструментов (`get_wells_by_field`, `get_production_metrics`, `get_production_forecast`, `get_1c_warehouse_stock`, `get_1c_maintenance_orders`) одним набором методов как `AIFunction` (function invocation) и `McpServerTool` (`ReadOnly = true`, для `/mcp`); `IOneCClient` (`OneCClient`: OData HTTP GET, allow-list сущностей, `$top ≤ 20`, таймаут ≤ 5 с, Basic/Bearer) и встроенный `MockOneCClient`; порты `IProductionMetricsService`, `IProductionForecastService`, `ISodirProductionReader`; `AddGeoPulseMcp()` (`AddMcpServer().WithHttpTransport()`); `McpToolTelemetry` | `WebAPI` (адаптеры портов — `src/GeoPulse.WebAPI/Mcp/*`), тесты |
 
-До выноса этих библиотек `Classify`, публикация в DLQ, DDL ClickHouse и резолв `well_id` были скопированы в двух сервисах; одна и та же ситуация могла помечаться в DLQ по-разному.
+До выноса этих библиотек `Classify`, публикация в DLQ, DDL ClickHouse и резолв `well_id` были скопированы в двух сервисах; одна и та же ситуация могла помечаться в DLQ по-разному. `GeoPulse.Mcp` выделена по тому же принципу: инструменты и 1C-клиент живут в отдельной библиотеке, а доступ к данным `WebAPI` получает через порты (раздел 2.3).
+
+### 2.3 MCP-сервер (`GeoPulse.Mcp`) и интеграция с 1C:Enterprise
+
+`GeoPulse.Mcp` — библиотека (отдельного контейнера нет), подключаемая в `WebAPI` вызовом `AddGeoPulseMcp(builder.Configuration)` (`src/GeoPulse.Mcp/Mcp/ServiceCollectionExtensions.cs`). Один и тот же набор методов используется в двух ролях: как `AIFunction` (function invocation в `IChatClient`) и как `McpServerTool` с `ReadOnly = true` для внешних MCP-клиентов (`GeopulseToolSet`: `AIFunctionFactory` → `McpServerTool.Create`).
+
+| Инструмент (MCP tool name) | Что возвращает | Источник данных |
+| --- | --- | --- |
+| `get_wells_by_field` | `WellFieldSummary`: число скважин и разбивки `ByStatus`/`ByCategory`/`ByOperator`; параметр `source` — `auto`/`volve`/`sodir` | Volve — `IWellRepository.GetAllAsync` (категория = `Type`, статус/оператор `n/a`); SODIR — `ISodirWellboreRepository.GetByFieldAsync` |
+| `get_production_metrics` | `ProductionMetrics`: накопленные нефть/газ/вода, обводнённость, активный период, помесячные точки | `wellCode` (Volve) → `IWellRepository.GetByNpdWellBoreCodeAsync` + `IProductionMetricsService` (ClickHouse `gp.production_daily` через `IMonthlyProductionReader`); `field` (SODIR) → `ISodirProductionReader` (ClickHouse `gp.field_production_monthly`) |
+| `get_production_forecast` | `ProductionForecastSummary`: ОИЗ, накопленная добыча на отсечке, экономический предел, темпы падения, `Qi`/`B`, MAPE; `mode` — `current` или `retro` (по умолчанию `retro`), `wellId = null` — прогноз по месторождению | порт `IProductionForecastService` → адаптер над существующим `ForecastService` (ONNX) |
+| `get_1c_warehouse_stock` | `WarehouseStockItem[]`: код, наименование, категория (ESP/tubing/valves), единица, остаток, резерв, склад, привязка к скважине/полю | `IOneCClient.GetWarehouseStockAsync` (1C OData `Catalog_WarehouseStock`) или `MockOneCClient` |
+| `get_1c_maintenance_orders` | `MaintenanceOrder[]`: номер, дата, тип (workover/procurement), статус, скважина/поле, оборудование, количество, приоритет | `IOneCClient.GetMaintenanceOrdersAsync` (1C OData `Document_MaintenanceOrder`) или `MockOneCClient` |
+
+**Интеграция с 1C** (`src/GeoPulse.Mcp/OneC`, `Options/OneCOptions.cs`, секция конфигурации `OneC`):
+
+- `IOneCClient` — read-only порт; `OneCClient` выполняет только HTTP `GET` к OData. Сущности ограничены allow-list (`OneCClient.AllowedEntitySets`: `Catalog_WarehouseStock`, `Document_MaintenanceOrder`), наборы полей `$select` заданы константами, `$top` ограничен диапазоном 1..20 (по умолчанию 20), таймаут — 1..5 с (по умолчанию 5 с), `$filter` экранирует одинарные кавычки; авторизация — Bearer-токен или Basic.
+- Если `OneC:BaseUrl` пуст (`OneCOptions.IsConfigured == false`), DI регистрирует встроенный `MockOneCClient` с реалистичными остатками (ЭЦН, НКТ, задвижки) и заявками — демо-стенд и локальная разработка работают без реальной 1C.
+- В прод-стеке (`docker-compose.prod.yml`) настройки передаются переменными `OneC__BaseUrl`, `OneC__Username`, `OneC__Password`, `OneC__Token`, `OneC__TimeoutSeconds: "5"`, `OneC__Top: "20"` (в `.env` — `ONEC_BASE_URL`, `ONEC_USERNAME`, `ONEC_PASSWORD`, `ONEC_TOKEN`).
+
+**Порты и адаптеры (без циклической зависимости).** `GeoPulse.Mcp` ссылается только на `GeoPulse.Core` и `GeoPulse.AI` (см. `GeoPulse.Mcp.csproj`) и не знает о `WebAPI`; доступ к данным идёт через порты `IProductionMetricsService`, `IProductionForecastService`, `ISodirProductionReader` (`src/GeoPulse.Mcp/Ports`). Их реализации — адаптеры `src/GeoPulse.WebAPI/Mcp/*` поверх существующих `IMonthlyProductionReader` и `ForecastService`; они регистрируются в `Program.cs` как singleton и резолвят scoped-сервисы через `IServiceScopeFactory`. Направление зависимостей — `WebAPI → Mcp → Core/AI`, поэтому цикла `WebAPI → Mcp → WebAPI` нет.
+
+**Эндпоинт `/mcp`.** `AddGeoPulseMcp` вызывает `AddMcpServer().WithHttpTransport()`, а `Program.cs` мапит `app.MapMcp("/mcp")` — Streamable HTTP/SSE (JSON-RPC) для внешних MCP-клиентов (Claude Desktop, Cursor, Cline). Явный паттерн обязателен: в `ModelContextProtocol.AspNetCore` 2.4.1 дефолтный pattern у `MapMcp` — пустая строка; маппинг стоит до статики и фолбэков, поэтому `POST /mcp` (`initialize`) отвечает 200, а не 404 (закреплено тестом `McpEndpointRouteTests`).
+
+**Tool Calling в RAG.** `DocumentsController` получает `IEnumerable<AIFunction>` и передаёт их в `ChatOptions.Tools`; `IChatClient` собирается в `GeoPulse.AI/ServiceCollectionExtensions.cs` с `.UseFunctionInvocation(configure: functionClient => functionClient.MaximumIterationsPerRequest = 3)` — не более 3 итераций вызова инструментов на запрос (`POST /api/documents/ask`), защита от зацикливания и контроль расхода токенов. Промпты разделяют цитирование: `[Field/Heading]` — только факты из векторного `Context`, `[БД GeoPulse]` — результаты инструментов БД GeoPulse, `[1С]` — результаты инструментов 1C.
+
+**Телеметрия инструментов.** `McpToolTelemetry` оборачивает каждый вызов: счётчик `geopulse_mcp_tool_calls_total{tool,status}` (`ok`/`error`) и гистограмма `geopulse_rag_step_duration_seconds{step="mcp_tool"}` (см. раздел 5 и `docs/lessons-learned.md`, раздел 16).
 
 ## 3. Почему два хранилища: PostgreSQL и ClickHouse
 
@@ -247,9 +285,15 @@ producer.Produce(topic, new Message<string, string> { Key = key, Value = value }
 
 **Локально (`docker-compose.yml`)** — 8 сервисов: `postgres` (5432), `clickhouse` (8123, 9000), `qdrant` (6333 HTTP, 6334 gRPC), `kafka` (9092, healthcheck), `kafka-ui` (8080), `consumer`, `chingest` и `webapi` (5146). Все три .NET-сервиса собираются из локальных исходников (`build:`), учётные данные зашиты в сам файл (`geopulse`/`geopulse`, БД `geopulse_core` и `gp`), `.env` не нужен; сервисы стартуют по `depends_on: service_healthy` (postgres/clickhouse/kafka/qdrant). `ingestion` — единственный контейнер импорта (профиль `init`, в `up -d` не входит): `docker compose --profile init run --rm ingestion [--source volve|sodir|all]`, по умолчанию Volve; альтернативно импорт запускается с хоста (`dotnet run --project src/GeoPulse.Ingestion.Service -- --source all`). `caddy` в локальный compose **не входит** — TLS локально не нужен.
 
-**Прод (`docker-compose.prod.yml`)** — 8 постоянных сервисов: `postgres`, `kafka`, `clickhouse`, `qdrant`, `consumer`, `chingest`, `webapi`, `caddy`; плюс одноразовый `ingestion` в профиле `init` (образ `geopulse-ingestion`, контур выбирается аргументом `--source volve|sodir|all`). Наружу опубликованы только 80/443 у Caddy; `postgres`, `kafka`, `clickhouse`, `qdrant` и `webapi` портов не публикуют. Образы приложения — `ghcr.io/${OWNER}/geopulse-*:${DOCKER_TAG}`.
+**Прод (`docker-compose.prod.yml`)** — 9 постоянных сервисов: `postgres`, `kafka`, `clickhouse`, `qdrant`, `embeddings`, `consumer`, `chingest`, `webapi`, `caddy`; плюс одноразовый `ingestion` в профиле `init` (образ `geopulse-ingestion`, контур выбирается аргументом `--source volve|sodir|all`). Наружу опубликованы только 80/443 у Caddy; `postgres`, `kafka`, `clickhouse`, `qdrant`, `embeddings` и `webapi` портов не публикуют. Образы приложения — `ghcr.io/${OWNER}/geopulse-*:${DOCKER_TAG}`.
 
-Внутренние адреса, к которым обращаются сервисы: `postgres:5432`, `kafka:29092`, `clickhouse:8123`, `qdrant:6334` (gRPC; HTTP — 6333), `webapi:5146`.
+`embeddings` (`ghcr.io/ggml-org/llama.cpp:server`, `mem_limit: 550m`) — self-hosted CPU-эмбеддер RAG: при первом старте скачивает `bge-m3-Q4_K_M.gguf` (~420 МиБ) в том `embeddings_data` и поднимает OpenAI-совместимый `/v1/embeddings` на 8080 (`--embeddings --pooling cls -c 1024 -b 1024 -ub 1024`); healthcheck — `/health`, `start_period: 90s`. `chingest` и `webapi` зависят от `embeddings: service_healthy` и по умолчанию ходят на `http://embeddings:8080/v1` (`AI__Embedding__Endpoint`); в локальном `docker-compose.yml` сервиса нет — там эмбеддинги обслуживает Ollama (`--profile local-ai`).
+
+Внутренние адреса, к которым обращаются сервисы: `postgres:5432`, `kafka:29092`, `clickhouse:8123`, `qdrant:6334` (gRPC; HTTP — 6333), `embeddings:8080` (`/v1/embeddings`), `webapi:5146`.
+
+**Наблюдаемость (профиль `observability`).** `prometheus`, `grafana` (loopback `127.0.0.1:3000`) и `node-exporter` в постоянный состав не входят: запускаются `docker compose -f docker-compose.prod.yml --profile observability up -d` (локально — `docker compose --profile observability up -d`). Prometheus скрейпит `webapi:5146/metrics`, себя (`localhost:9090`) и хост (`host.docker.internal:9100`); дашборд `GeoPulse AI / RAG / MCP` (`observability/grafana/provisioning/dashboards/geopulse-ai.json`) строится на метриках `WebAPI`. `/metrics` отдаёт prometheus-net (`UseHttpMetrics()` + `MapMetrics()`), метрики RAG/MCP из `System.Diagnostics.Metrics.Meter("GeoPulse.AI")` переводятся в точные Prometheus-имена (`geopulse_rag_request_duration_seconds`, `geopulse_rag_step_duration_seconds{step}`, `geopulse_rag_top_score`, `geopulse_rag_requests_total{mode}`, `geopulse_llm_tokens_total{type}`, `geopulse_mcp_tool_calls_total{tool,status}`) мостом `GeoPulseMeterBridge` (`src/GeoPulse.WebAPI/Observability/GeoPulseMeterBridge.cs`); встроенный MeterAdapter отключён (`SuppressDefaultMetrics(SuppressMeters = true)`), иначе имена получили бы префикс имени Meter (`geopulse_ai_*`).
+
+**Трейсинг (OpenTelemetry, профиль `observability`).** Пакеты OTel входят в Release-сборку всех четырёх сервисов (`WebAPI`, `Consumer`, `CHIngest`, `Ingestion.Service`): `AddOpenTelemetry().WithTracing(...)` подписывается на источники `GeoPulse.WebAPI`, `GeoPulse.Kafka`, `GeoPulse.AI`, `ClickHouse.Client` и подключает `.AddAspNetCoreInstrumentation()` (только `WebAPI`, с фильтром по `/health` и `/metrics`), `.AddHttpClientInstrumentation()` и `.AddNpgsql()` (стабильные спаны PostgreSQL вместо beta-инструментации EF Core). Экспорт — только OTLP (`AddOtlpExporter`) и только если задан `OpenTelemetry:OtlpEndpoint` (в compose — `http://jaeger:4317` на сервис `jaeger`, `jaegertracing/all-in-one:1.62`, `mem_limit: 256m`, UI на loopback `127.0.0.1:16686`); без переменной трейсинг не регистрируется вовсе (нет слушателей `ActivitySource` — нулевые накладные расходы), а при остановленном Jaeger экспортёр молча теряет батчи. Сквозной трейс через Kafka обеспечивает `KafkaTelemetry` (`src/GeoPulse.Messaging/KafkaTelemetry.cs`, `ActivitySource("GeoPulse.Kafka")`): продюсер (`IngestionService`, `SodirIngestionService`, `ReportsIngestionService`, `DlqPublisher`) внедряет W3C `traceparent`/`tracestate` в `Headers`, консьюмеры (`ProductionConsumerService`, `SodirConsumerWorker`, `CHIngestService`, `SodirCHIngestWorker`) извлекают контекст и стартуют спан-потомок на каждое сообщение.
 
 ## 6. Подтверждённые факты
 
@@ -282,8 +326,8 @@ data/sodir/*.csv ─▶ GeoPulse.Ingestion.Service --source sodir (one-shot, pro
 | `GeoPulse.AI` | общие AI-абстракции: `IChatClient`, `IEmbeddingGenerator<string, Embedding<float>>` (Microsoft.Extensions.AI, OpenAI-совместимые endpoint'ы), `Qdrant.Client` |
 
 - **Векторное хранилище — Qdrant** (коллекция `geopulse_docs`, 1024 dims — мультиязычная `bge-m3`, payload-индекс на `content`). PointId — детерминированный UUID от `"{fldNpdidField}:{heading}:{chunkIndex}"`, читаемый `source_ref` хранится в payload для идемпотентных upsert.
-- **AI-провайдеры**: локально — Ollama (`qwen3:8b`, `bge-m3`, профиль `local-ai`, ROCm); в проде — DeepSeek (`deepseek-chat`) + настраиваемый OpenAI-совместимый embedding (`AI:Embedding:*`, по умолчанию `bge-m3`, 1024 измерения).
+- **AI-провайдеры**: локально — Ollama (`qwen3:8b`, `bge-m3`, профиль `local-ai`, ROCm); в проде — DeepSeek (`deepseek-chat`) + self-hosted OpenAI-совместимый эмбеддер `embeddings` (`llama.cpp server`, `bge-m3-Q4_K_M.gguf`, 1024 измерения; `AI:Embedding:*`, по умолчанию endpoint `http://embeddings:8080/v1`). Внешний embedding-провайдер подключается через `.env` (`AI_EMBEDDING_ENDPOINT`, `AI_EMBEDDING_MODEL`) без изменений кода.
 - **Новые эндпоинты**: `GET /api/documents/search`, `POST /api/documents/ask` (RAG по описаниям месторождений); `GET /api/sodir/licences` и `GET /api/sodir/fields` (GeoJSON `FeatureCollection`, WGS84).
 - **Слои SODIR на карте**: `web/` рисует лицензии и контуры месторождений двумя переключаемыми слоями Leaflet (пейны `licences`/`fields` ниже скважин, по умолчанию выключены).
 
-Последняя сверка с кодом: 2026-12-15
+Последняя сверка с кодом: 2026-12-16

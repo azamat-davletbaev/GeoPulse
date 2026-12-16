@@ -5,6 +5,7 @@ using System.Text.Json;
 using Confluent.Kafka;
 using ExcelDataReader;
 using GeoPulse.Core.Events;
+using GeoPulse.Messaging;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 
@@ -216,14 +217,25 @@ namespace GeoPulse.Ingestion.Service
             var key = npdWellBoreCode.ToString(CultureInfo.InvariantCulture);
             var value = JsonSerializer.Serialize(evt, MessagingJson.Options);
 
-            producer.Produce(topic, new Message<string, string> { Key = key, Value = value },
-                report =>
+            // Спан публикации + W3C-контекст (traceparent/tracestate) в заголовках сообщения:
+            // Consumer/CHIngest продолжают этот же трейс. Спан закрывается сразу после
+            // постановки в буфер продюсера — delivery report приходит асинхронно.
+            using var activity = KafkaTelemetry.StartProducerActivity(topic, key);
+
+            var message = new Message<string, string>
+            {
+                Key = key,
+                Value = value,
+                Headers = KafkaTelemetry.CreateHeaders(activity)
+            };
+
+            producer.Produce(topic, message, report =>
+            {
+                if (report.Error.IsError)
                 {
-                    if (report.Error.IsError)
-                    {
-                        _logger.LogError("Ошибка доставки в Kafka: {Reason}", report.Error.Reason);
-                    }
-                });
+                    _logger.LogError("Ошибка доставки в Kafka: {Reason}", report.Error.Reason);
+                }
+            });
         }
 
         /// <summary>Сопоставляет коды НПД с файлами *_ACTUAL по имени каталога ствола (имя из Excel → «/» → «_»).</summary>

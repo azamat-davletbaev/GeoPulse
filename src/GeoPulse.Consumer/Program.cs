@@ -5,6 +5,9 @@ using GeoPulse.Messaging;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Npgsql;
+using OpenTelemetry.Resources;
+using OpenTelemetry.Trace;
 
 var builder = Host.CreateApplicationBuilder(args);
 
@@ -14,6 +17,27 @@ builder.Configuration.AddJsonFile("appsettings.json", optional: false, reloadOnC
 // Env-переменные добавляем после JSON, чтобы при запуске в контейнере значения из окружения
 // (ConnectionStrings__CoreDb, Kafka__*) переопределяли appsettings.json.
 builder.Configuration.AddEnvironmentVariables();
+
+// OpenTelemetry-трейсинг: PostgreSQL (Npgsql), исходящий HTTP и Kafka — спаны
+// "GeoPulse.Kafka" продолжают трейс из заголовков сообщений (см. KafkaTelemetry).
+// Регистрируется ТОЛЬКО при заданном OpenTelemetry:OtlpEndpoint (в compose это
+// http://jaeger:4317): без переменной слушателей ActivitySource нет, спаны не
+// создаются и traceparent в Kafka не пишется. Если переменная есть, а Jaeger
+// остановлен — OTLP-экспортёр молча теряет батчи и не роняет сервис.
+var otlpEndpoint = builder.Configuration["OpenTelemetry:OtlpEndpoint"];
+if (!string.IsNullOrWhiteSpace(otlpEndpoint))
+{
+    // Подписка на все источники конвейера одна для всех сервисов: источники,
+    // которых в этом процессе нет, просто не срабатывают.
+    builder.Services
+        .AddOpenTelemetry()
+        .ConfigureResource(resource => resource.AddService("GeoPulse.Consumer"))
+        .WithTracing(tracing => tracing
+            .AddSource("GeoPulse.WebAPI", "GeoPulse.Kafka", "GeoPulse.AI", "ClickHouse.Client")
+            .AddHttpClientInstrumentation()
+            .AddNpgsql()
+            .AddOtlpExporter(options => options.Endpoint = new Uri(otlpEndpoint)));
+}
 
 var connectionString = builder.Configuration.GetConnectionString(DatabaseConfiguration.ConnectionStringName)
     ?? DatabaseConfiguration.DefaultConnectionString;

@@ -12,13 +12,13 @@ Solution `GeoPulse.slnx` — 9 прикладных проектов + тест�
 |---|---|---|---|---|
 | **GeoPulse.Core** | library | Доменные модели, контракты событий, геодезия, интерфейсы репозиториев | — | — (чистый) |
 | **GeoPulse.Infrastructure** | library | EF Core-модель PostgreSQL, сущности, миграции, репозитории, `WellIdCache` | Core | EF Core 10, Npgsql |
-| **GeoPulse.Messaging** | library | Общий разбор сообщений (`EventClassifier`, `SodirEventClassifier`), `DlqPublisher`, `TopicProvisioner` | Core | Confluent.Kafka |
+| **GeoPulse.Messaging** | library | Общий разбор сообщений (`EventClassifier`, `SodirEventClassifier`), `DlqPublisher`, `TopicProvisioner`, `KafkaTelemetry` (W3C-контекст в заголовках Kafka) | Core | Confluent.Kafka |
 | **GeoPulse.ClickHouse** | library | Единый DDL базы `gp` (`ClickHouseSchema` + `EnsureAsync`) | — (только пакет) | ClickHouse.Client |
 | **GeoPulse.AI** | library | RAG-абстракции: `IChatClient`, `IEmbeddingGenerator`, `Qdrant.Client`, индексация/поиск/чанкер | Core | Microsoft.Extensions.AI, Qdrant.Client |
-| **GeoPulse.Ingestion.Service** | exe | Одноразовый импортёр Volve (Excel+WITSML) и SODIR (CSV) → Kafka | **только Core** | ExcelDataReader, Confluent.Kafka |
+| **GeoPulse.Ingestion.Service** | exe | Одноразовый импортёр Volve (Excel+WITSML) и SODIR (CSV) → Kafka | **Core + Messaging (KafkaTelemetry)** | ExcelDataReader, Confluent.Kafka |
 | **GeoPulse.Consumer** | exe | `ProductionConsumerService` (Kafka→PG) + `SodirConsumerWorker` (sodir-ingest→PG) | Core, Infrastructure, Messaging | Confluent.Kafka |
 | **GeoPulse.CHIngest** | exe | `CHIngestService` (Kafka→ClickHouse) + `SodirCHIngestWorker` (→ClickHouse+Qdrant) | Core, Infrastructure, Messaging, ClickHouse, AI | Confluent.Kafka |
-| **GeoPulse.WebAPI** | web | REST API + раздача `web/` + прогноз + отчёты + RAG-эндпоинты | Core, Infrastructure, ClickHouse, AI | ClosedXML, Swashbuckle, prometheus-net, OnnxRuntime (+OTel только Debug) |
+| **GeoPulse.WebAPI** | web | REST API + раздача `web/` + прогноз + отчёты + RAG-эндпоинты | Core, Infrastructure, ClickHouse, AI | ClosedXML, Swashbuckle, prometheus-net, OnnxRuntime, OpenTelemetry (OTLP, и в Release) |
 | **GeoPulse.Tests** | test | xUnit + Testcontainers (Postgres/Kafka/ClickHouse) | все 9 проектов | Testcontainers 4.16, xUnit |
 
 **Граф зависимостей** (нижний уровень → верхний):
@@ -28,7 +28,7 @@ Core
  ├─ Infrastructure ──────────────┐
  ├─ Messaging ───────────────────┤
  ├─ AI ──────────────────────────┤
- ├─ Ingestion.Service (только Core) — в БД не пишет
+ ├─ Ingestion.Service ── Core+Messaging — в БД не пишет
  ├─ Consumer ── Core+Infra+Messaging
  ├─ CHIngest ── Core+Infra+Messaging+ClickHouse+AI
  └─ WebAPI ───── Core+Infra+ClickHouse+AI

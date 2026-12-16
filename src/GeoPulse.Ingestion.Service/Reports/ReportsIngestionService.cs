@@ -2,6 +2,7 @@ using System.Text.Json;
 using Confluent.Kafka;
 using GeoPulse.Core.Events;
 using GeoPulse.Core.Text;
+using GeoPulse.Messaging;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 
@@ -280,7 +281,19 @@ namespace GeoPulse.Ingestion.Service.Reports
             ReportDocumentEvent evt)
         {
             var value = JsonSerializer.Serialize(evt, MessagingJson.Options);
-            producer.Produce(topic, new Message<string, string> { Key = key, Value = value }, report =>
+
+            // Спан публикации + W3C-контекст в заголовках сообщения (см. KafkaTelemetry):
+            // получатели (CHIngest → Qdrant) продолжают этот же трейс.
+            using var activity = KafkaTelemetry.StartProducerActivity(topic, key);
+
+            var message = new Message<string, string>
+            {
+                Key = key,
+                Value = value,
+                Headers = KafkaTelemetry.CreateHeaders(activity)
+            };
+
+            producer.Produce(topic, message, report =>
             {
                 if (report.Error.IsError)
                 {

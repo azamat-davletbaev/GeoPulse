@@ -1,19 +1,31 @@
 using System.Reflection;
 using GeoPulse.AI;
+using GeoPulse.AI.Telemetry;
 using GeoPulse.Infrastructure;
+using GeoPulse.Mcp;
+using GeoPulse.Mcp.Ports;
 using GeoPulse.WebAPI.Analytics;
 using GeoPulse.WebAPI.Forecast;
 using GeoPulse.WebAPI.Health;
+using GeoPulse.WebAPI.Mcp;
+using GeoPulse.WebAPI.Observability;
 using GeoPulse.WebAPI.Reports;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.FileProviders;
-#if DEBUG
+using Npgsql;
 using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
-#endif
 using Prometheus;
 
 var builder = WebApplication.CreateBuilder(args);
+
+// prometheus-net: отключаем встроенный auto-адаптер .NET Meters (он публикует все метры с
+// префиксом Meter — geopulse_ai_... — и тянет посторонние инструменты в /metrics) и
+// публикуем AiTelemetry через собственный точный мост Meter("GeoPulse.AI") с нужными именами.
+Prometheus.Metrics.SuppressDefaultMetrics(new SuppressDefaultMetricOptions { SuppressMeters = true });
+var meterBridge = new GeoPulseMeterBridge(Prometheus.Metrics.DefaultFactory, AiTelemetry.SourceName);
+builder.Services.AddSingleton(meterBridge);
+AiTelemetry.EnsureInitialized();
 
 builder.Services.AddControllers();
 builder.Services.AddProblemDetails();
@@ -70,26 +82,44 @@ builder.Services.AddSingleton(ForecastMetricsLoader.Load(
 // Scoped, а не singleton: ForecastService зависит от scoped IWellRepository (EF Core DbContext).
 builder.Services.AddScoped<ForecastService>();
 
-#if DEBUG
-// OpenTelemetry-трейсинг — ТОЛЬКО локальная разработка. Двойная защита:
-// в Release-сборке (прод-образ) код исключается компилятором, а в Debug
-// подключается лишь при ASPNETCORE_ENVIRONMENT=Development (launchSettings.json).
-// Экспортёр — консольный: по завершении запроса в консоль печатается дерево
-// спанов (TraceId/SpanId/ParentId, длительность, теги, текст SQL).
-if (builder.Environment.IsDevelopment())
+// MCP: in-process сервер /mcp для внешних MCP-клиентов (Claude Desktop, Cursor, Cline) и
+// инструменты GeoPulse/1C. Адаптеры портов — singleton (scoped-зависимости резолвятся внутри
+// через scope), поэтому инструменты тоже singleton. Без отдельного контейнера.
+builder.Services.AddSingleton<ISodirProductionReader, SodirProductionReader>();
+builder.Services.AddSingleton<IProductionMetricsService, ProductionMetricsService>();
+builder.Services.AddSingleton<IProductionForecastService, ProductionForecastService>();
+builder.Services.AddGeoPulseMcp(builder.Configuration);
+
+// OpenTelemetry-трейсинг (и в Debug, и в Release): входящие запросы (AspNetCore),
+// исходящие HTTP (1C, эмбеддинги, чат), PostgreSQL (Npgsql, стабильные спаны вместо
+// beta-инструментации EF Core), ClickHouse.Client, RAG/MCP ("GeoPulse.AI") и Kafka
+// ("GeoPulse.Kafka").
+// Регистрируется ТОЛЬКО при заданном OpenTelemetry:OtlpEndpoint: в compose это
+// http://jaeger:4317, Jaeger поднимается по требованию профилем observability.
+//   * переменной нет (локальный запуск без Jaeger) — трейсинг не подключается вовсе:
+//     слушателей ActivitySource нет, спаны не создаются, памяти не расходуют;
+//   * переменная есть, а Jaeger остановлен — OTLP-экспортёр молча теряет батчи
+//     (ошибки экспорта не роняют сервис), поэтому always-on контейнер Jaeger не нужен.
+var otlpEndpoint = builder.Configuration["OpenTelemetry:OtlpEndpoint"];
+if (!string.IsNullOrWhiteSpace(otlpEndpoint))
 {
     builder.Services
         .AddOpenTelemetry()
         .ConfigureResource(resource => resource.AddService("GeoPulse.WebAPI"))
         .WithTracing(tracing => tracing
-            .AddAspNetCoreInstrumentation()
-            // EF Core: в актуальной версии инструментации (1.21) текст SQL попадает
-            // в спан всегда (атрибуты db.query.text / db.statement) — прежней опции
-            // SetDbStatementForText больше нет, отдельное включение не требуется.
-            .AddEntityFrameworkCoreInstrumentation()
-            .AddConsoleExporter());
+            .AddSource("GeoPulse.WebAPI", "GeoPulse.Kafka", "GeoPulse.AI", "ClickHouse.Client")
+            .AddAspNetCoreInstrumentation(options =>
+            {
+                // Health-check (docker, каждые 10 с) и scrape Prometheus не трассируем:
+                // иначе они забивают хранилище Jaeger фоновым шумом.
+                options.Filter = context =>
+                    !context.Request.Path.StartsWithSegments("/health") &&
+                    !context.Request.Path.StartsWithSegments("/metrics");
+            })
+            .AddHttpClientInstrumentation()
+            .AddNpgsql()
+            .AddOtlpExporter(options => options.Endpoint = new Uri(otlpEndpoint)));
 }
-#endif
 
 var app = builder.Build();
 
@@ -107,6 +137,10 @@ app.UseHttpMetrics();
 // ПОСЛЕ сопоставления маршрута. С явным вызовом порядок фиксирован:
 // исключения -> метрики -> маршрутизация -> endpoints.
 app.UseRouting();
+
+// MCP Streamable HTTP endpoint — ЯВНО /mcp (в SDK 2.4.1 дефолтный pattern у MapMcp —
+// пустая строка ""). Мапится до статики/фолбэков, чтобы POST /mcp отвечал JSON-RPC/SSE, а не 404.
+app.MapMcp("/mcp");
 
 // Swagger доступен во всех окружениях: это демо-стенд, а контракт смок-теста
 // (tests/smoke/webapi-smoke.ps1) проверяет GET /swagger/v1/swagger.json на 200,

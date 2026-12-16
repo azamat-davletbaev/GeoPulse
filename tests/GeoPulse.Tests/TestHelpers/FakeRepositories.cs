@@ -138,3 +138,26 @@ internal sealed class FakeSodirWellboreLocationRepository : ISodirWellboreLocati
         return Task.FromResult(result);
     }
 }
+
+/// <summary>In-memory подмена ISodirWellboreRepository (справочник стволов SODIR) для MCP-тестов.</summary>
+internal sealed class FakeSodirWellboreRepository : ISodirWellboreRepository
+{
+    private readonly IReadOnlyList<SodirWellbore> _wellbores;
+
+    public FakeSodirWellboreRepository(IEnumerable<SodirWellbore>? wellbores = null)
+    {
+        _wellbores = wellbores?.ToList() ?? new List<SodirWellbore>();
+    }
+
+    public Task<IReadOnlyList<SodirWellbore>> GetByFieldAsync(
+        string? fieldName,
+        CancellationToken cancellationToken = default)
+    {
+        IReadOnlyList<SodirWellbore> result = string.IsNullOrWhiteSpace(fieldName)
+            ? _wellbores
+            : _wellbores
+                .Where(item => string.Equals(item.Field, fieldName, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+        return Task.FromResult(result);
+    }
+}

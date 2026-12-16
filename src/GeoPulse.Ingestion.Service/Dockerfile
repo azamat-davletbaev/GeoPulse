@@ -9,6 +9,7 @@ WORKDIR /src
 # Контекст сборки — корень решения, пути ниже относительны корня.
 # Копируем только csproj, чтобы слой restore кэшировался отдельно от исходников.
 COPY ["src/GeoPulse.Ingestion.Service/GeoPulse.Ingestion.Service.csproj", "src/GeoPulse.Ingestion.Service/"]
+COPY ["src/GeoPulse.Messaging/GeoPulse.Messaging.csproj", "src/GeoPulse.Messaging/"]
 COPY ["src/GeoPulse.Core/GeoPulse.Core.csproj", "src/GeoPulse.Core/"]
 RUN dotnet restore "src/GeoPulse.Ingestion.Service/GeoPulse.Ingestion.Service.csproj"
 

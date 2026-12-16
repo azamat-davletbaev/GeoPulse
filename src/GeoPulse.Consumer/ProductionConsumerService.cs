@@ -144,6 +144,11 @@ namespace GeoPulse.Consumer
 
                     counters.Received++;
 
+                    // Спан обработки сообщения: родитель — контекст из заголовков Kafka
+                    // (его внедрил ingestion), потомки — запросы в PostgreSQL.
+                    using var activity = KafkaTelemetry.StartConsumerActivity(
+                        topic, result.Message.Headers, result.Message.Key);
+
                     var classification = EventClassifier.Classify(result.Message.Value);
 
                     switch (classification.Kind)

@@ -172,6 +172,9 @@ services:
       # Отдельный топик SODIR (справочник стволов) — второй hosted service в этом же процессе.
       Kafka__SodirTopic: sodir-ingest
       Kafka__SodirDlqTopic: sodir-ingest-dlq
+      # OTLP-трейсинг: Jaeger поднимается профилем observability (сервис jaeger ниже).
+      # Пока контейнер jaeger не запущен, экспортёр молча теряет батчи — сервис не падает.
+      OpenTelemetry__OtlpEndpoint: http://jaeger:4317
     depends_on:
       postgres:
         condition: service_healthy
@@ -200,6 +203,8 @@ services:
       # SODIR: помесячная добыча → ClickHouse, описания → Qdrant.
       Kafka__SodirTopic: sodir-ingest
       Kafka__SodirDlqTopic: sodir-ingest-dlq
+      # OTLP-трейсинг (Kafka → PostgreSQL/ClickHouse/Qdrant) в Jaeger из профиля observability.
+      OpenTelemetry__OtlpEndpoint: http://jaeger:4317
       Qdrant__Host: qdrant
       Qdrant__Port: "6334"
       Qdrant__Collection: geopulse_docs
@@ -245,6 +250,15 @@ services:
       AI__Embedding__ApiKey: ollama
       AI__Embedding__Model: bge-m3
       AI__Embedding__Dimensions: "1024"
+      # OTLP-трейсинг (HTTP, PostgreSQL, ClickHouse, RAG/MCP) в Jaeger из профиля observability.
+      OpenTelemetry__OtlpEndpoint: http://jaeger:4317
+      # 1C:Enterprise OData (read-only). BaseUrl пуст -> встроенный mock/demo-провайдер.
+      OneC__BaseUrl: ""
+      OneC__Username: ""
+      OneC__Password: ""
+      OneC__Token: ""
+      OneC__TimeoutSeconds: "5"
+      OneC__Top: "20"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
@@ -277,6 +291,9 @@ services:
     environment:
       Kafka__BootstrapServers: kafka:29092
       Kafka__SodirTopic: sodir-ingest
+      # OTLP-трейсинг публикации в Kafka (спаны уходят в Jaeger из профиля observability;
+      # при остановленном Jaeger экспортёр просто теряет батчи).
+      OpenTelemetry__OtlpEndpoint: http://jaeger:4317
     depends_on:
       kafka:
         condition: service_healthy
@@ -285,7 +302,7 @@ services:
   # `docker compose up -d` эти сервисы не поднимает. Запуск:
   #   docker compose --profile observability up -d
   # Конфиги общие с продом и лежат в observability/ (не правятся из локального
-  # стека). Наружу опубликованы только loopback-порты Grafana и node-exporter.
+  # стека). Наружу опубликованы только loopback-порты Grafana, Jaeger UI и node-exporter.
 
   prometheus:
     image: prom/prometheus:v3.1.0
@@ -359,6 +376,23 @@ services:
       - "127.0.0.1:9100:9100"
     # Healthcheck НЕ добавляем: в образе нет ни sh, ни wget/curl, только бинарь
     # node_exporter, поэтому проверка живучести — метрика up{job="node-exporter"}.
+
+  # Трейсинг по требованию: Jaeger all-in-one (UI + collector + in-memory storage).
+  # Профиль observability — по умолчанию НЕ стартует:
+  #   docker compose --profile observability up -d jaeger
+  # затем UI: http://localhost:16686 (порт только на loopback).
+  # Сервисы приложения шлют спаны по OTLP gRPC на http://jaeger:4317 (внутри compose-сети,
+  # порт наружу не публикуется). OTLP-приёмник в образе 1.62 включён по умолчанию.
+  jaeger:
+    image: jaegertracing/all-in-one:1.62
+    container_name: geopulse-jaeger
+    profiles: ["observability"]
+    restart: unless-stopped
+    # 256m — как у Prometheus: all-in-one с in-memory хранилищем трейсов.
+    mem_limit: 256m
+    ports:
+      - "127.0.0.1:16686:16686"
+    # Healthcheck не добавляем: образ собран «с нуля» (нет sh/wget/curl), как у node-exporter.
 
 volumes:
   geopulse-pgdata:

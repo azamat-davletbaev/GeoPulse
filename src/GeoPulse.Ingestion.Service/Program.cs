@@ -4,6 +4,8 @@ using GeoPulse.Ingestion.Service.Sodir;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using OpenTelemetry.Resources;
+using OpenTelemetry.Trace;
 
 var builder = Host.CreateApplicationBuilder(args);
 
@@ -15,6 +17,25 @@ builder.Configuration.AddJsonFile("appsettings.json", optional: false, reloadOnC
 // (Kafka__BootstrapServers, Kafka__SodirTopic, INGESTION_SOURCE) переопределяли appsettings.json.
 builder.Configuration.AddEnvironmentVariables();
 
+// OpenTelemetry-трейсинг публикации в Kafka ("GeoPulse.Kafka", контекст уходит в заголовки
+// сообщений — см. KafkaTelemetry) и исходящего HTTP (эмбеддинги). PostgreSQL-инструментация
+// не подключается: импортёр в БД не пишет.
+// Регистрируется ТОЛЬКО при заданном OpenTelemetry:OtlpEndpoint (в compose это
+// http://jaeger:4317): без переменной слушателей ActivitySource нет, спаны не
+// создаются и traceparent в Kafka не пишется. Если переменная есть, а Jaeger
+// остановлен — OTLP-экспортёр молча теряет батчи и не роняет сервис.
+var otlpEndpoint = builder.Configuration["OpenTelemetry:OtlpEndpoint"];
+if (!string.IsNullOrWhiteSpace(otlpEndpoint))
+{
+    builder.Services
+        .AddOpenTelemetry()
+        .ConfigureResource(resource => resource.AddService("GeoPulse.Ingestion.Service"))
+        .WithTracing(tracing => tracing
+            .AddSource("GeoPulse.WebAPI", "GeoPulse.Kafka", "GeoPulse.AI", "ClickHouse.Client")
+            .AddHttpClientInstrumentation()
+            .AddOtlpExporter(options => options.Endpoint = new Uri(otlpEndpoint)));
+}
+
 builder.Services.AddScoped<IngestionService>();
 builder.Services.AddScoped<SodirIngestionService>();
 builder.Services.AddScoped<ReportsIngestionService>();
@@ -23,6 +44,16 @@ builder.Services.AddScoped<ReportsIngestionService>();
 var source = IngestionSourceSelector.Resolve(args, builder.Configuration);
 
 using var host = builder.Build();
+
+// Провайдер трейсинга создаёт TelemetryHostedService при старте хоста, но импортёр —
+// одноразовый запуск без host.RunAsync(): резолвим TracerProvider явно, чтобы слушатели
+// ActivitySource и OTLP-экспортёр существовали до первой публикации события.
+// При остановке процесса (dispose хоста) провайдер сбрасывает накопленные батчи спанов.
+if (!string.IsNullOrWhiteSpace(otlpEndpoint))
+{
+    host.Services.GetRequiredService<TracerProvider>();
+}
+
 using var scope = host.Services.CreateScope();
 
 // Volve — Excel + WITSML-траектории → production-daily; SODIR — CSV → sodir-ingest.

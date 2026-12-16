@@ -37,10 +37,16 @@ namespace GeoPulse.AI
                 return client.GetEmbeddingClient(embedding.Model).AsIEmbeddingGenerator();
             });
 
+            // UseFunctionInvocation: модель может вызывать зарегистрированные функции-инструменты
+            // (дата-инструменты GeoPulse и 1C) и получать их результаты в рамках одного запроса.
+            // Максимум 3 итерации tool-call защищает от зацикливания и контролирует расход токенов.
             services.AddSingleton<IChatClient>(_ =>
             {
                 var client = CreateOpenAiClient(chat.Endpoint, chat.ApiKey);
-                return client.GetChatClient(chat.Model).AsIChatClient();
+                return client.GetChatClient(chat.Model).AsIChatClient()
+                    .AsBuilder()
+                    .UseFunctionInvocation(configure: functionClient => functionClient.MaximumIterationsPerRequest = 3)
+                    .Build();
             });
 
             services.AddSingleton<QdrantCollectionInitializer>();

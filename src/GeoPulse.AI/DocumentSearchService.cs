@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using GeoPulse.AI.Telemetry;
 using Microsoft.Extensions.AI;
 using Qdrant.Client;
 using Qdrant.Client.Grpc;
@@ -65,12 +67,18 @@ namespace GeoPulse.AI
         {
             await _initializer.EnsureAsync(cancellationToken);
 
+            using var activity = AiTelemetry.StartActivity("rag.search");
+
+            var embeddingStart = Stopwatch.GetTimestamp();
             var embedding = await _embedder.GenerateAsync(new[] { query }, cancellationToken: cancellationToken);
+            AiTelemetry.RecordStep("embedding", Stopwatch.GetElapsedTime(embeddingStart).TotalSeconds);
+
             var vector = embedding[0].Vector.ToArray();
             var threshold = scoreThreshold ?? _searchOptions.ScoreThreshold;
 
             var filter = QdrantFieldFilter.Create(fieldName);
 
+            var qdrantStart = Stopwatch.GetTimestamp();
             var scored = await _client.QueryAsync(
                 _options.Collection,
                 query: vector,
@@ -78,6 +86,12 @@ namespace GeoPulse.AI
                 limit: (ulong)Math.Max(1, topK),
                 scoreThreshold: threshold,
                 cancellationToken: cancellationToken);
+            AiTelemetry.RecordStep("qdrant", Stopwatch.GetElapsedTime(qdrantStart).TotalSeconds);
+
+            if (scored.Count > 0)
+            {
+                AiTelemetry.RecordTopScore(scored.Max(point => point.Score));
+            }
 
             return scored
                 .Select(point => new DocumentSearchResult(

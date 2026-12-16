@@ -1,0 +1,16 @@
+# Провайдер дашбордов Grafana: каталог provisioning/dashboards монтируется в
+# /etc/grafana/provisioning (read-only) целиком, поэтому все *.json рядом с этим
+# файлом автоматически загружаются как дашборды папки "GeoPulse".
+apiVersion: 1
+
+providers:
+  - name: GeoPulse
+    orgId: 1
+    folder: GeoPulse
+    type: file
+    disableDeletion: false
+    editable: true
+    updateIntervalSeconds: 30
+    allowUiUpdates: true
+    options:
+      path: /etc/grafana/provisioning/dashboards

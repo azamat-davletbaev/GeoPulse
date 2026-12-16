@@ -9,6 +9,9 @@
 
   <ItemGroup>
     <ProjectReference Include="..\GeoPulse.Core\GeoPulse.Core.csproj" />
+    <!-- GeoPulse.Messaging: KafkaTelemetry — проброс W3C-контекста трейсинга в заголовках
+         сообщений (сам импортёр в БД не пишет и Infrastructure не ссылается — ADR-003). -->
+    <ProjectReference Include="..\GeoPulse.Messaging\GeoPulse.Messaging.csproj" />
   </ItemGroup>
 
   <ItemGroup>
@@ -18,6 +21,15 @@
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.14" />
     <!-- Извлечение текста из PDF-отчётов Volve (Discovery_report.pdf, Well Summary *.pdf) для RAG. -->
     <PackageReference Include="PdfPig" Version="0.1.16" />
+  </ItemGroup>
+
+  <!-- OpenTelemetry (OTLP-трейсинг публикации в Kafka и эмбеддингов) компилируется в
+       Release-образ: экспорт включается только при заданном OpenTelemetry:OtlpEndpoint.
+       Npgsql-инструментация не подключается: импортёр в PostgreSQL не пишет. -->
+  <ItemGroup>
+    <PackageReference Include="OpenTelemetry.Extensions.Hosting" Version="1.21.0" />
+    <PackageReference Include="OpenTelemetry.Instrumentation.Http" Version="1.21.0" />
+    <PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.21.0" />
   </ItemGroup>
 
   <ItemGroup>

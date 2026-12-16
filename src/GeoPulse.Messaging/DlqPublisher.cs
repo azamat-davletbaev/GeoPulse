@@ -36,15 +36,22 @@ namespace GeoPulse.Messaging
             string reason,
             CancellationToken cancellationToken = default)
         {
+            // Спан публикации в DLQ (потомок спана обработки исходного сообщения) плюс
+            // W3C-контекст в заголовках, чтобы DLQ-консьюмер мог продолжить тот же трейс.
+            using var activity = KafkaTelemetry.StartProducerActivity(dlqTopic, result.Message.Key);
+
+            var headers = new Headers
+            {
+                { "reason", Encoding.UTF8.GetBytes(reason) },
+                { "source-topic", Encoding.UTF8.GetBytes(result.Topic) }
+            };
+            KafkaTelemetry.Inject(headers, activity);
+
             var message = new Message<string, string>
             {
                 Key = result.Message.Key,
                 Value = result.Message.Value,
-                Headers = new Headers
-                {
-                    { "reason", Encoding.UTF8.GetBytes(reason) },
-                    { "source-topic", Encoding.UTF8.GetBytes(result.Topic) }
-                }
+                Headers = headers
             };
 
             try

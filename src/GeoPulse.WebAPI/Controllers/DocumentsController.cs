@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using GeoPulse.AI;
+using GeoPulse.AI.Telemetry;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.AI;
 
@@ -31,7 +33,8 @@ namespace GeoPulse.WebAPI.Controllers
             "You are an assistant for oil and gas field documents.\n" +
             "RULES (never violate them):\n" +
             "1. Prefer the facts from the Context block below and cite them as [Field/Heading] when such " +
-            "labels are present in the Context.\n" +
+            "labels are present in the Context. Use [Field/Heading] citations ONLY for facts taken from the " +
+            "vector Context block; never attach [Field/Heading] to tool results.\n" +
             "2. Never invent or substitute dates, field, well or company names, people names, incidents, " +
             "events, specific numbers or units of measurement that are not present in the Context.\n" +
             "3. If the Context chunks do not contain the exact answer for the requested sub-entity " +
@@ -48,7 +51,16 @@ namespace GeoPulse.WebAPI.Controllers
             "4. If the Context is completely irrelevant to the question, say so briefly in Russian and still " +
             "give a short general answer without inventing specific facts.\n" +
             "5. Do not add strong recommendations or conclusions that contradict the Context.\n" +
-            "6. Always answer strictly in Russian, even if the question or the Context is in another language.";
+            "6. Always answer strictly in Russian, even if the question or the Context is in another language.\n" +
+            "7. You have access to live read-only GeoPulse database tools (get_wells_by_field, " +
+            "get_production_metrics, get_production_forecast) and 1C:Enterprise ERP tools " +
+            "(get_1c_warehouse_stock, get_1c_maintenance_orders).\n" +
+            "   Always call the relevant tool when the question asks for exact well counts, production numbers, " +
+            "forecasts, warehouse stock or maintenance orders instead of guessing.\n" +
+            "   If a tool returns valid records, treat them as authoritative and never claim that no data was found " +
+            "(even when the Context block for this exact item is empty). Cite numbers and records returned by tools " +
+            "as [GeoPulse DB] for GeoPulse database tools (in Russian: [БД GeoPulse]) and as [1C:Enterprise] for " +
+            "1C ERP tools (in Russian: [1С]); do not use [Field/Heading] for tool results.";
 
         /// <summary>
         /// Системный промпт режима B (поиск не вернул ни одного чанка выше порога релевантности).
@@ -72,23 +84,35 @@ namespace GeoPulse.WebAPI.Controllers
             "4. If the question requires specific facts about a field, well or document, say plainly that " +
             "the source documents are not available in the knowledge base, but still explain the general " +
             "concept if the question allows it.\n" +
-            "5. At the end of the answer, explicitly note in Russian that no matching documents were found " +
+            "5. You also have access to live read-only GeoPulse database tools (get_wells_by_field, " +
+            "get_production_metrics, get_production_forecast) and 1C:Enterprise ERP tools " +
+            "(get_1c_warehouse_stock, get_1c_maintenance_orders). " +
+            "Always call the relevant tool when the question asks for exact well counts, production numbers, " +
+            "forecasts, warehouse stock or maintenance orders. " +
+            "If a tool returns valid records, use them as authoritative data and do not claim that no data was found, " +
+            "even when no document Context was retrieved. Cite numbers and records returned by tools as " +
+            "[GeoPulse DB] for GeoPulse database tools (in Russian: [БД GeoPulse]) and as [1C:Enterprise] for " +
+            "1C ERP tools (in Russian: [1С]); use [Field/Heading] citations only for facts from the document Context block.\n" +
+            "6. If neither a tool nor the knowledge base returns usable data, at the end of the answer explicitly note in Russian that no matching documents were found " +
             "in the GeoPulse knowledge base for this query " +
             "(for example: «В базе знаний GeoPulse не найдено подходящих документов по этому запросу»).";
 
         private readonly IDocumentSearchService _search;
         private readonly IChatClient _chat;
         private readonly ILogger<DocumentsController> _logger;
+        private readonly IReadOnlyList<AITool> _tools;
 
         /// <summary>Конструктор.</summary>
         public DocumentsController(
             IDocumentSearchService search,
             IChatClient chat,
-            ILogger<DocumentsController> logger)
+            ILogger<DocumentsController> logger,
+            IEnumerable<AIFunction> tools)
         {
             _search = search;
             _chat = chat;
             _logger = logger;
+            _tools = tools.Cast<AITool>().ToList();
         }
 
         /// <summary>Гибридный поиск по описаниям (вектор + фильтр по месторождению).</summary>
@@ -138,6 +162,7 @@ namespace GeoPulse.WebAPI.Controllers
                 return ValidationProblem(ModelState);
             }
 
+            var requestStart = Stopwatch.GetTimestamp();
             var sources = await _search.SearchAsync(
                 request.Question,
                 5,
@@ -178,18 +203,30 @@ namespace GeoPulse.WebAPI.Controllers
                 new(ChatRole.User, userPrompt)
             };
 
+            var mode = sources.Count > 0 ? "grounded" : "fallback";
+            var llmStart = Stopwatch.GetTimestamp();
             try
             {
-                var response = await _chat.GetResponseAsync(messages, cancellationToken: cancellationToken);
+                // Живые read-only инструменты (GeoPulse + 1C) передаются модели для function-invocation.
+                var options = new ChatOptions { Tools = _tools.ToList() };
+                var response = await _chat.GetResponseAsync(messages, options, cancellationToken);
+                AiTelemetry.AddLlmTokens(response.Usage?.InputTokenCount, response.Usage?.OutputTokenCount);
+                AiTelemetry.IncrementRagRequests(mode);
                 return Ok(new AskResponse(response.Text ?? string.Empty, sources));
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "RAG-ответ недоступен (чат-модель не сконфигурирована или недоступна)");
+                AiTelemetry.IncrementRagRequests("error");
                 return Problem(
                     title: "Чат-модель недоступна",
                     detail: "Проверьте настройки AI:Chat (endpoint/model/apiKey) и доступность провайдера.",
                     statusCode: StatusCodes.Status503ServiceUnavailable);
+            }
+            finally
+            {
+                AiTelemetry.RecordStep("llm", Stopwatch.GetElapsedTime(llmStart).TotalSeconds);
+                AiTelemetry.RecordRagRequest(Stopwatch.GetElapsedTime(requestStart).TotalSeconds);
             }
         }
     }

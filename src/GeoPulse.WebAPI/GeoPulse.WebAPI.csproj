@@ -34,21 +34,22 @@
     <ProjectReference Include="..\GeoPulse.Infrastructure\GeoPulse.Infrastructure.csproj" />
     <ProjectReference Include="..\GeoPulse.ClickHouse\GeoPulse.ClickHouse.csproj" />
     <ProjectReference Include="..\GeoPulse.AI\GeoPulse.AI.csproj" />
+    <ProjectReference Include="..\GeoPulse.Mcp\GeoPulse.Mcp.csproj" />
   </ItemGroup>
 
-  <!-- OpenTelemetry-трейсинг — ТОЛЬКО для локальной разработки.
-       Условие по Configuration: прод-образ собирается командой
-       `dotnet publish -c Release` (см. src/GeoPulse.WebAPI/Dockerfile), поэтому в
-       Release-сборку эти пакеты не попадают вовсе (ни в deps.json, ни в образ).
-       Код настройки в Program.cs дополнительно обёрнут в `#if DEBUG` и включается
-       только при ASPNETCORE_ENVIRONMENT=Development (launchSettings.json). -->
-  <ItemGroup Condition="'$(Configuration)' == 'Debug'">
+  <!-- OpenTelemetry-трейсинг (распределённая трассировка) — компилируется и в Release:
+       прод-образ собирается `dotnet publish -c Release` (см. src/GeoPulse.WebAPI/Dockerfile),
+       поэтому пакеты лежат в основных зависимостях, без условия по Configuration.
+       Экспорт — только OTLP и только при заданном OpenTelemetry:OtlpEndpoint (Program.cs);
+       без него сэмплер AlwaysOff и спаны не создаются вовсе. -->
+  <ItemGroup>
     <PackageReference Include="OpenTelemetry.Extensions.Hosting" Version="1.21.0" />
     <PackageReference Include="OpenTelemetry.Instrumentation.AspNetCore" Version="1.21.0" />
-    <!-- EF Core-инструментация стабильных версий не имеет: у проекта OTel для неё
-         публикуются только beta-сборки (это официальная политика). -->
-    <PackageReference Include="OpenTelemetry.Instrumentation.EntityFrameworkCore" Version="1.21.0-beta.1" />
-    <PackageReference Include="OpenTelemetry.Exporter.Console" Version="1.21.0" />
+    <PackageReference Include="OpenTelemetry.Instrumentation.Http" Version="1.21.0" />
+    <!-- Стабильные спаны PostgreSQL (ActivitySource "Npgsql") вместо beta-инструментации
+         EF Core: инструментация EF Core до сих пор публикуется только как beta. -->
+    <PackageReference Include="Npgsql.OpenTelemetry" Version="10.0.3" />
+    <PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.21.0" />
   </ItemGroup>
 
   <ItemGroup>

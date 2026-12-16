@@ -184,6 +184,9 @@ services:
       Kafka__DlqTopic: production-daily-dlq
       Kafka__SodirTopic: sodir-ingest
       Kafka__SodirDlqTopic: sodir-ingest-dlq
+      # OTLP-трейсинг в Jaeger (сервис jaeger ниже, профиль observability).
+      # Пока контейнер jaeger не запущен, экспортёр молча теряет батчи — сервис не падает.
+      OpenTelemetry__OtlpEndpoint: http://jaeger:4317
     # 256m — общий бюджет .NET-сервисов: рабочий набор маленький, лимит держим
     # как запас под GC при пиковой нагрузке (сервер 2 ГБ RAM).
     mem_limit: 256m
@@ -205,6 +208,8 @@ services:
       Kafka__DlqTopic: production-daily-dlq
       Kafka__SodirTopic: sodir-ingest
       Kafka__SodirDlqTopic: sodir-ingest-dlq
+      # OTLP-трейсинг (Kafka → PostgreSQL/ClickHouse/Qdrant) в Jaeger из профиля observability.
+      OpenTelemetry__OtlpEndpoint: http://jaeger:4317
       Qdrant__Host: qdrant
       Qdrant__Port: "6334"
       Qdrant__Collection: geopulse_docs
@@ -250,6 +255,15 @@ services:
       AI__Embedding__ApiKey: ${AI_EMBEDDING_API_KEY:-local}
       AI__Embedding__Model: ${AI_EMBEDDING_MODEL:-bge-m3}
       AI__Embedding__Dimensions: "1024"
+      # OTLP-трейсинг (HTTP, PostgreSQL, ClickHouse, RAG/MCP) в Jaeger из профиля observability.
+      OpenTelemetry__OtlpEndpoint: http://jaeger:4317
+      # 1C:Enterprise OData (read-only). BaseUrl пуст -> встроенный mock/demo-провайдер.
+      OneC__BaseUrl: "${ONEC_BASE_URL:-}"
+      OneC__Username: "${ONEC_USERNAME:-}"
+      OneC__Password: "${ONEC_PASSWORD:-}"
+      OneC__Token: "${ONEC_TOKEN:-}"
+      OneC__TimeoutSeconds: "5"
+      OneC__Top: "20"
     # 256m, как у consumer/chingest: запас под GC и JIT в пике — отчёты
     # (xlsx/csv) и агрегаты по добыче собираются в памяти.
     mem_limit: 256m
@@ -310,6 +324,9 @@ services:
       # в образ и берутся из appsettings.json; переопределяем только адрес Kafka и топик SODIR.
       Kafka__BootstrapServers: kafka:29092
       Kafka__SodirTopic: sodir-ingest
+      # OTLP-трейсинг публикации в Kafka (спаны уходят в Jaeger из профиля observability;
+      # при остановленном Jaeger экспортёр просто теряет батчи).
+      OpenTelemetry__OtlpEndpoint: http://jaeger:4317
     # CSV SODIR и отчёты Volve не запекаются в образ (папки в .gitignore и отсутствуют
     # в CI-раннерах) — монтируем их с хоста только на чтение. Монтируем именно
     # подкаталоги, а не весь ./data: иначе запечённые в образ Volve-данные
@@ -322,10 +339,12 @@ services:
         condition: service_healthy
 
   # --- НАБЛЮДАЕМОСТЬ (профиль "observability", по умолчанию выключен) ---
-  # Все три сервиса помечены profiles: ["observability"], поэтому:
+  # Все четыре сервиса (prometheus, grafana, node-exporter, jaeger) помечены
+  # profiles: ["observability"], поэтому:
   #   * `docker compose -f docker-compose.prod.yml up -d` их не поднимает;
   #   * deploy.sh их не тянет и не проверяет (CORE_CONTAINERS — 8 сервисов);
-  #   * наружу ничего не публикуется, кроме loopback-порта Grafana (SSH-туннель).
+  #   * наружу ничего не публикуется, кроме loopback-портов Grafana и Jaeger UI
+  #     (SSH-туннель).
   # Образы закреплены по тегам (не latest — иначе обновление могло бы сломать
   # совместимость конфигов); у каждого контейнера обязательный mem_limit
   # (сервер 2 ГБ RAM + 2 ГБ swap).
@@ -421,6 +440,26 @@ services:
     # running, а живучесть проверяется метрикой up{job="node-exporter"} в
     # Prometheus (или curl с хоста: curl -fsS http://127.0.0.1:9100/metrics).
     # Порт 9100 слушает хост, но наружу закрыт: UFW пропускает только 22/80/443.
+
+  # Трейсинг по требованию: Jaeger all-in-one (UI + collector + in-memory storage).
+  # Профиль observability — в постоянный состав не входит:
+  #   docker compose -f docker-compose.prod.yml --profile observability up -d jaeger
+  # затем UI через SSH-туннель: ssh -L 16686:127.0.0.1:16686 deploy@<SERVER_IP>.
+  # Сервисы приложения шлют спаны по OTLP gRPC на http://jaeger:4317 — порт доступен
+  # только внутри compose-сети (в OTel-настройках сервисов уже задан
+  # OpenTelemetry__OtlpEndpoint; пока Jaeger остановлен, экспортёр молча теряет батчи).
+  # OTLP-приёмник в образе 1.62 включён по умолчанию.
+  jaeger:
+    image: jaegertracing/all-in-one:1.62
+    container_name: geopulse-jaeger
+    profiles: ["observability"]
+    restart: unless-stopped
+    # 256m — как у Prometheus: in-memory хранилище трейсов, ровный небольшой набор.
+    mem_limit: 256m
+    ports:
+      # Наружу НЕ публикуем: UI только на loopback (доступ — SSH-туннель, как у Grafana).
+      - "127.0.0.1:16686:16686"
+    # Healthcheck не добавляем: образ собран «с нуля» (нет sh/wget/curl), как у node-exporter.
 
 volumes:
   pgdata:
