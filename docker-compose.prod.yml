@@ -1,12 +1,12 @@
 # Прод-стек GeoPulse.
-# Постоянный состав (docker compose up -d): postgres, kafka, clickhouse,
-# consumer, chingest, webapi, caddy.
+# Постоянный состав (docker compose up -d): postgres, kafka, clickhouse, qdrant,
+# embeddings (llama.cpp server, bge-m3 Q4_K_M), consumer, chingest, webapi, caddy.
 # Ingestion — одноразовый запуск (docker compose run --rm ingestion), в постоянный
 # состав не входит (профиль "init").
 #
 # Метрики (prometheus, grafana, node-exporter) — профиль "observability":
 # обычный `docker compose up -d` их НЕ поднимает, и deploy.sh про них не знает
-# (он проверяет фиксированный список CORE_CONTAINERS из 7 сервисов).
+# (он проверяет фиксированный список CORE_CONTAINERS из 8 сервисов).
 # Запуск/остановка по требованию:
 #   docker compose -f docker-compose.prod.yml --profile observability up -d
 #   docker compose -f docker-compose.prod.yml stop prometheus grafana node-exporter
@@ -128,6 +128,51 @@ services:
       retries: 10
       start_period: 10s
 
+  # Самостоятельный CPU-эмбеддер для RAG: llama.cpp server с квантованной bge-m3
+  # (Q4_K_M, 1024 dims) — OpenAI-совместимый /v1/embeddings на порту 8080.
+  # Модель (~420 МиБ) скачивается один раз в том /models при первом старте.
+  # Только внутренняя сеть: chingest/webapi ходят на http://embeddings:8080/v1.
+  embeddings:
+    image: ghcr.io/ggml-org/llama.cpp:server
+    container_name: geopulse-embeddings
+    restart: unless-stopped
+    # /bin/sh -c с обёрткой: при первом старте атомарно скачиваем GGUF в том
+    # (во временный *.tmp, затем mv), после чего exec'ом передаём управление
+    # llama-server. Если файл уже в томе — скачивание пропускается.
+    # Пути заданы литералами: в скрипте нет символов `$`, поэтому compose-подстановка
+    # переменных его не затрагивает.
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        if [ ! -f /models/bge-m3-Q4_K_M.gguf ]; then
+          echo "Скачиваю модель bge-m3-Q4_K_M.gguf..."
+          if command -v curl >/dev/null 2>&1; then
+            curl -fL --retry 3 --retry-delay 5 -o /models/bge-m3-Q4_K_M.gguf.tmp \
+              "https://huggingface.co/gpustack/bge-m3-GGUF/resolve/main/bge-m3-Q4_K_M.gguf"
+          else
+            wget -O /models/bge-m3-Q4_K_M.gguf.tmp \
+              "https://huggingface.co/gpustack/bge-m3-GGUF/resolve/main/bge-m3-Q4_K_M.gguf"
+          fi
+          mv /models/bge-m3-Q4_K_M.gguf.tmp /models/bge-m3-Q4_K_M.gguf
+        fi
+        exec /app/llama-server -m /models/bge-m3-Q4_K_M.gguf \
+          --host 0.0.0.0 --port 8080 \
+          --embeddings --pooling cls \
+          -c 1024 -b 1024 -ub 1024
+    volumes:
+      - embeddings_data:/models
+    # 550m: модель Q4_K_M (~420 МиБ) + контекст 1024 + оверхед рантайма.
+    # Потолок cgroup оставляет запас под пиковую аллокацию при эмбеддинге батча.
+    mem_limit: 550m
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      # 90 с: запас на скачивание модели и её загрузку в память при первом старте.
+      start_period: 90s
+    # Порт наружу не публикуем.
+
   consumer:
     image: ghcr.io/${OWNER:-azamat-davletbaev}/geopulse-consumer:${DOCKER_TAG:-latest}
     container_name: geopulse-consumer
@@ -163,8 +208,10 @@ services:
       Qdrant__Host: qdrant
       Qdrant__Port: "6334"
       Qdrant__Collection: geopulse_docs
-      AI__Embedding__Endpoint: ${AI_EMBEDDING_ENDPOINT:-https://api.deepseek.com/v1}
-      AI__Embedding__ApiKey: ${AI_EMBEDDING_API_KEY:-}
+      # По умолчанию — локальный CPU-эмбеддер (сервис embeddings этого же стека);
+      # внешний OpenAI-совместимый провайдер подключается через .env.
+      AI__Embedding__Endpoint: ${AI_EMBEDDING_ENDPOINT:-http://embeddings:8080/v1}
+      AI__Embedding__ApiKey: ${AI_EMBEDDING_API_KEY:-local}
       AI__Embedding__Model: ${AI_EMBEDDING_MODEL:-bge-m3}
       AI__Embedding__Dimensions: "1024"
     # Тот же бюджет 256m, что у consumer: пакетная запись в ClickHouse даёт
@@ -178,6 +225,8 @@ services:
       clickhouse:
         condition: service_healthy
       qdrant:
+        condition: service_healthy
+      embeddings:
         condition: service_healthy
 
   webapi:
@@ -196,8 +245,9 @@ services:
       AI__Chat__Endpoint: https://api.deepseek.com/v1
       AI__Chat__Model: deepseek-chat
       AI__Chat__ApiKey: ${DEEPSEEK_API_KEY:-}
-      AI__Embedding__Endpoint: ${AI_EMBEDDING_ENDPOINT:-https://api.deepseek.com/v1}
-      AI__Embedding__ApiKey: ${AI_EMBEDDING_API_KEY:-}
+      # По умолчанию — локальный CPU-эмбеддер (сервис embeddings этого же стека).
+      AI__Embedding__Endpoint: ${AI_EMBEDDING_ENDPOINT:-http://embeddings:8080/v1}
+      AI__Embedding__ApiKey: ${AI_EMBEDDING_API_KEY:-local}
       AI__Embedding__Model: ${AI_EMBEDDING_MODEL:-bge-m3}
       AI__Embedding__Dimensions: "1024"
     # 256m, как у consumer/chingest: запас под GC и JIT в пике — отчёты
@@ -209,6 +259,8 @@ services:
       clickhouse:
         condition: service_healthy
       qdrant:
+        condition: service_healthy
+      embeddings:
         condition: service_healthy
     # Проверка работоспособности через «живой» эндпоинт: GET /health отвечает
     # 200 + {"database":"up"} либо 503 + {"database":"down"} (см.
@@ -272,7 +324,7 @@ services:
   # --- НАБЛЮДАЕМОСТЬ (профиль "observability", по умолчанию выключен) ---
   # Все три сервиса помечены profiles: ["observability"], поэтому:
   #   * `docker compose -f docker-compose.prod.yml up -d` их не поднимает;
-  #   * deploy.sh их не тянет и не проверяет (CORE_CONTAINERS — 7 сервисов);
+  #   * deploy.sh их не тянет и не проверяет (CORE_CONTAINERS — 8 сервисов);
   #   * наружу ничего не публикуется, кроме loopback-порта Grafana (SSH-туннель).
   # Образы закреплены по тегам (не latest — иначе обновление могло бы сломать
   # совместимость конфигов); у каждого контейнера обязательный mem_limit
@@ -374,6 +426,9 @@ volumes:
   pgdata:
   chdata:
   qdrantdata:
+  # Веса локального эмбеддера (bge-m3-Q4_K_M.gguf): скачиваются один раз,
+  # переживают пересоздание контейнера и не тянутся повторно при каждом деплое.
+  embeddings_data:
   caddy_data:
   caddy_config:
   # Данные Prometheus (TSDB, ретеншн 7 дней) и Grafana (пользователи, дашборды).
