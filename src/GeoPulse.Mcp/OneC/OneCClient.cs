@@ -7,9 +7,15 @@ using Microsoft.Extensions.Logging;
 namespace GeoPulse.Mcp.OneC
 {
     /// <summary>
-    /// Read-only OData-клиент 1C:Enterprise. Только HTTP GET, жёсткий allow-list сущностей,
-    /// фиксированный <c>$top ≤ 20</c>, таймаут ≤ 5 с, Basic или Bearer-аутентификация.
-    /// Имена сущностей и поля <c>$select</c> не приходят извне — заданы константами.
+    /// Клиент 1C:Enterprise. Поддерживает два режима:
+    /// <list type="bullet">
+    /// <item>HTTP-сервис (<c>/hs/</c>): <c>GET /stock</c>, <c>GET /orders</c> (чтение) и
+    /// <c>POST /orders</c> (создание непроведённого черновика <c>Status="Черновик"</c>);</item>
+    /// <item>OData (когда <see cref="OneCOptions.BaseUrl"/> не содержит <c>/hs/</c>): read-only
+    /// OData GET с allow-list сущностей и фиксированным <c>$top ≤ 20</c>.</item>
+    /// </list>
+    /// Таймаут любого запроса ≤ 5 с, Basic или Bearer-аутентификация. Имена сущностей и поля
+    /// <c>$select</c> не приходят извне — заданы константами.
     /// </summary>
     public sealed class OneCClient : IOneCClient
     {
@@ -28,6 +34,13 @@ namespace GeoPulse.Mcp.OneC
         private const string OrderSelect =
             "Number,Date,OrderType,Status,WellOrField,Equipment,Quantity,Priority";
 
+        // HTTP-сервис 1C (/hs/): эндпоинты и статус непроведённого черновика заявки.
+        private const string StockEndpoint = "stock";
+        private const string OrdersEndpoint = "orders";
+        private const string DraftOrderStatus = "Черновик";
+        private const string IssueOrderType = "issue";
+        private const string ProcurementOrderType = "procurement";
+
         /// <summary>Белый список сущностей, доступных для OData GET.</summary>
         public static readonly IReadOnlySet<string> AllowedEntitySets =
             new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -35,6 +48,12 @@ namespace GeoPulse.Mcp.OneC
                 WarehouseStockEntity,
                 MaintenanceOrderEntity
             };
+
+        // Отправляем кириллицу (например, Status="Черновик") как есть, без \uXXXX-экранирования.
+        private static readonly JsonSerializerOptions JsonOptions = new()
+        {
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+        };
 
         private readonly IHttpClientFactory _httpClientFactory;
         private readonly OneCOptions _options;
@@ -51,6 +70,13 @@ namespace GeoPulse.Mcp.OneC
             _logger = logger;
         }
 
+        /// <summary>
+        /// Режим HTTP-сервиса 1C (<c>/hs/</c>): BaseUrl содержит <c>/hs/</c> (например
+        /// <c>http://host/geopulse_erp/hs/geopulse</c>). Иначе используется OData.
+        /// </summary>
+        private bool IsHsService =>
+            _options.BaseUrl.Contains("/hs/", StringComparison.OrdinalIgnoreCase);
+
         /// <summary>Проверяет, разрешена ли сущность к чтению (allow-list).</summary>
         public static bool IsEntityAllowed(string entitySet) => AllowedEntitySets.Contains(entitySet);
 
@@ -60,12 +86,26 @@ namespace GeoPulse.Mcp.OneC
             string? field,
             CancellationToken cancellationToken = default)
         {
+            if (IsHsService)
+            {
+                using var hsDocument = await SendAsync(
+                    HttpMethod.Get,
+                    BuildHsUrl(StockEndpoint),
+                    jsonBody: null,
+                    cancellationToken).ConfigureAwait(false);
+
+                // HTTP-сервис отдаёт полный список — фильтруем на клиенте.
+                return FilterStock(ParseWarehouseStock(hsDocument), itemCategory, field);
+            }
+
             var filters = new List<string>();
             AddFilter(filters, "Category", itemCategory);
             AddFilter(filters, "WellOrField", field);
 
-            using var document = await GetJsonAsync(
+            using var document = await SendAsync(
+                HttpMethod.Get,
                 BuildRequestUrl(WarehouseStockEntity, filters, StockSelect),
+                jsonBody: null,
                 cancellationToken).ConfigureAwait(false);
 
             return ParseWarehouseStock(document);
@@ -77,15 +117,72 @@ namespace GeoPulse.Mcp.OneC
             string? status,
             CancellationToken cancellationToken = default)
         {
+            if (IsHsService)
+            {
+                using var hsDocument = await SendAsync(
+                    HttpMethod.Get,
+                    BuildHsUrl(OrdersEndpoint),
+                    jsonBody: null,
+                    cancellationToken).ConfigureAwait(false);
+
+                // HTTP-сервис отдаёт полный список — фильтруем на клиенте.
+                return FilterOrders(ParseMaintenanceOrders(hsDocument), field, status);
+            }
+
             var filters = new List<string>();
             AddFilter(filters, "WellOrField", field);
             AddFilter(filters, "Status", status);
 
-            using var document = await GetJsonAsync(
+            using var document = await SendAsync(
+                HttpMethod.Get,
                 BuildRequestUrl(MaintenanceOrderEntity, filters, OrderSelect),
+                jsonBody: null,
                 cancellationToken).ConfigureAwait(false);
 
             return ParseMaintenanceOrders(document);
+        }
+
+        /// <inheritdoc />
+        public async Task<MaintenanceOrder> CreateMaintenanceOrderAsync(
+            string orderType,
+            string wellOrField,
+            string equipment,
+            double quantity,
+            string priority,
+            CancellationToken cancellationToken = default)
+        {
+            if (!IsHsService)
+            {
+                throw new NotSupportedException(
+                    "Создание черновика заявки в 1C поддерживается только для HTTP-сервиса (/hs/).");
+            }
+
+            // Статус «Черновик» + гарантия сервиса: документ создаётся непроведённым (Posted = false).
+            var normalizedType = NormalizeOrderType(orderType);
+            var httpPriority = priority ?? string.Empty;
+            var jsonBody = JsonSerializer.Serialize(new
+            {
+                OrderType = normalizedType,
+                Status = DraftOrderStatus,
+                WellOrField = wellOrField,
+                Equipment = equipment,
+                Quantity = quantity,
+                Priority = httpPriority
+            }, JsonOptions);
+
+            using var document = await SendAsync(
+                HttpMethod.Post,
+                BuildHsUrl(OrdersEndpoint),
+                jsonBody,
+                cancellationToken).ConfigureAwait(false);
+
+            return ParseCreatedOrder(
+                document,
+                normalizedType,
+                wellOrField,
+                equipment,
+                quantity,
+                httpPriority);
         }
 
         private string BuildRequestUrl(string entitySet, IReadOnlyList<string> filters, string select)
@@ -120,12 +217,67 @@ namespace GeoPulse.Mcp.OneC
             filters.Add($"{property} eq '{escaped}'");
         }
 
-        private async Task<JsonDocument> GetJsonAsync(string url, CancellationToken cancellationToken)
+        private async Task<JsonDocument> SendAsync(
+            HttpMethod method,
+            string url,
+            string? jsonBody,
+            CancellationToken cancellationToken)
         {
             var http = _httpClientFactory.CreateClient(HttpClientName);
-            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            using var request = new HttpRequestMessage(method, url);
             request.Headers.Accept.ParseAdd("application/json");
 
+            if (jsonBody is not null)
+            {
+                request.Content = new StringContent(jsonBody, Encoding.UTF8, "application/json");
+            }
+
+            ApplyAuthorization(request);
+
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(_options.EffectiveTimeout);
+
+            _logger.LogDebug("1C {Method} {Url}", method.Method, url);
+
+            try
+            {
+                using var response = await http
+                    .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token)
+                    .ConfigureAwait(false);
+                response.EnsureSuccessStatusCode();
+
+                var content = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+                return string.IsNullOrWhiteSpace(content)
+                    ? JsonDocument.Parse("{}")
+                    : JsonDocument.Parse(content);
+            }
+            catch (HttpRequestException ex)
+            {
+                // 1C недоступна (сеть/HTTP-статус): превращаем «сырое» исключение в понятное
+                // структурированное сообщение, чтобы инструмент вернул модели осмысленный ответ.
+                _logger.LogWarning(ex, "1C: HTTP-ошибка запроса {Method} {Url}", method.Method, url);
+                var reason = ex.StatusCode is { } status
+                    ? $"HTTP {(int)status} ({status})"
+                    : "ошибка сети";
+                throw new InvalidOperationException(
+                    $"1C недоступна: {reason} при запросе {method.Method} {url}. " +
+                    "Проверьте OneC:BaseUrl и доступность сервиса 1С.",
+                    ex);
+            }
+            catch (TaskCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                // Таймаут (а не отмена вызывающей стороной): при истечении linked-токена
+                // HttpClient бросает TaskCanceledException. Не даём ему всплыть как отмена.
+                _logger.LogWarning(ex, "1C: таймаут запроса {Method} {Url}", method.Method, url);
+                throw new InvalidOperationException(
+                    $"1C недоступна: превышен таймаут {_options.EffectiveTimeout.TotalSeconds:0} с " +
+                    $"при запросе {method.Method} {url}. Проверьте доступность сервиса 1С.",
+                    ex);
+            }
+        }
+
+        private void ApplyAuthorization(HttpRequestMessage request)
+        {
             if (!string.IsNullOrWhiteSpace(_options.Token))
             {
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _options.Token);
@@ -136,24 +288,131 @@ namespace GeoPulse.Mcp.OneC
                 request.Headers.Authorization = new AuthenticationHeaderValue(
                     "Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes(raw)));
             }
-
-            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeoutCts.CancelAfter(_options.EffectiveTimeout);
-
-            _logger.LogDebug("1C OData GET {Url}", url);
-
-            using var response = await http
-                .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token)
-                .ConfigureAwait(false);
-            response.EnsureSuccessStatusCode();
-
-            await using var stream = await response.Content.ReadAsStreamAsync(timeoutCts.Token).ConfigureAwait(false);
-            return await JsonDocument.ParseAsync(stream, cancellationToken: timeoutCts.Token).ConfigureAwait(false);
         }
+
+        private string BuildHsUrl(string endpoint) =>
+            $"{_options.BaseUrl.TrimEnd('/')}/{endpoint}";
+
+        private IReadOnlyList<WarehouseStockItem> FilterStock(
+            IReadOnlyList<WarehouseStockItem> items,
+            string? itemCategory,
+            string? field)
+        {
+            var query = items.AsEnumerable();
+
+            if (!string.IsNullOrWhiteSpace(itemCategory))
+            {
+                var category = itemCategory.Trim();
+                query = query.Where(item => Matches(item.Category, category) || Matches(item.Name, category));
+            }
+
+            if (!string.IsNullOrWhiteSpace(field))
+            {
+                var target = field.Trim();
+                query = query.Where(item => item.WellOrField is null || Matches(item.WellOrField, target));
+            }
+
+            return query.Take(_options.EffectiveTop).ToList();
+        }
+
+        private IReadOnlyList<MaintenanceOrder> FilterOrders(
+            IReadOnlyList<MaintenanceOrder> orders,
+            string? field,
+            string? status)
+        {
+            var query = orders.AsEnumerable();
+
+            if (!string.IsNullOrWhiteSpace(field))
+            {
+                var target = field.Trim();
+                query = query.Where(order => Matches(order.WellOrField, target));
+            }
+
+            if (!string.IsNullOrWhiteSpace(status))
+            {
+                var target = status.Trim();
+                query = query.Where(order => Matches(order.Status, target));
+            }
+
+            return query.Take(_options.EffectiveTop).ToList();
+        }
+
+        private static bool Matches(string? value, string target) =>
+            value is not null && value.Contains(target, StringComparison.OrdinalIgnoreCase);
+
+        private static string NormalizeOrderType(string orderType)
+        {
+            if (string.Equals(orderType, IssueOrderType, StringComparison.OrdinalIgnoreCase))
+            {
+                return IssueOrderType;
+            }
+
+            if (string.Equals(orderType, ProcurementOrderType, StringComparison.OrdinalIgnoreCase))
+            {
+                return ProcurementOrderType;
+            }
+
+            throw new ArgumentException(
+                $"Недопустимый тип заявки 1C «{orderType}»: ожидается {IssueOrderType} или {ProcurementOrderType}.",
+                nameof(orderType));
+        }
+
+        private static MaintenanceOrder ParseCreatedOrder(
+            JsonDocument document,
+            string orderType,
+            string wellOrField,
+            string equipment,
+            double quantity,
+            string priority)
+        {
+            var root = document.RootElement;
+            if (root.ValueKind == JsonValueKind.Object
+                && root.TryGetProperty("value", out var value)
+                && value.ValueKind == JsonValueKind.Object)
+            {
+                root = value;
+            }
+
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return BuildCreatedOrder(orderType, wellOrField, equipment, quantity, priority, null, null, null);
+            }
+
+            return BuildCreatedOrder(
+                orderType,
+                wellOrField,
+                equipment,
+                quantity,
+                priority,
+                NullIfEmpty(GetString(root, "Number")),
+                NullIfEmpty(GetString(root, "Date")),
+                NullIfEmpty(GetString(root, "Status")));
+        }
+
+        private static MaintenanceOrder BuildCreatedOrder(
+            string orderType,
+            string wellOrField,
+            string equipment,
+            double quantity,
+            string priority,
+            string? number,
+            string? date,
+            string? status) =>
+            new(
+                number ?? string.Empty,
+                string.IsNullOrWhiteSpace(date)
+                    ? DateTime.UtcNow.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)
+                    : date,
+                orderType,
+                string.IsNullOrWhiteSpace(status) ? DraftOrderStatus : status,
+                wellOrField,
+                equipment,
+                quantity,
+                priority);
 
         private static IReadOnlyList<WarehouseStockItem> ParseWarehouseStock(JsonDocument document)
         {
-            if (!document.RootElement.TryGetProperty("value", out var value) || value.ValueKind != JsonValueKind.Array)
+            if (!TryGetArrayPayload(document, out var value))
             {
                 return Array.Empty<WarehouseStockItem>();
             }
@@ -177,7 +436,7 @@ namespace GeoPulse.Mcp.OneC
 
         private static IReadOnlyList<MaintenanceOrder> ParseMaintenanceOrders(JsonDocument document)
         {
-            if (!document.RootElement.TryGetProperty("value", out var value) || value.ValueKind != JsonValueKind.Array)
+            if (!TryGetArrayPayload(document, out var value))
             {
                 return Array.Empty<MaintenanceOrder>();
             }
@@ -197,6 +456,32 @@ namespace GeoPulse.Mcp.OneC
             }
 
             return result;
+        }
+
+        /// <summary>
+        /// Извлекает массив записей из тела ответа 1C: поддерживает OData-обёртку
+        /// <c>{"value":[...]}</c> и «голый» корневой массив <c>[...]</c>.
+        /// </summary>
+        private static bool TryGetArrayPayload(JsonDocument document, out JsonElement array)
+        {
+            var root = document.RootElement;
+
+            if (root.ValueKind == JsonValueKind.Array)
+            {
+                array = root;
+                return true;
+            }
+
+            if (root.ValueKind == JsonValueKind.Object
+                && root.TryGetProperty("value", out var value)
+                && value.ValueKind == JsonValueKind.Array)
+            {
+                array = value;
+                return true;
+            }
+
+            array = default;
+            return false;
         }
 
         private static string GetString(JsonElement element, string property)

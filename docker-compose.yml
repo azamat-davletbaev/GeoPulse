@@ -98,6 +98,9 @@ services:
     profiles: ["local-ai"]
     environment:
       HSA_OVERRIDE_GFX_VERSION: "10.3.0"
+      # По умолчанию Ollama держит контекст 4096 токенов и молча обрезает длинные
+      # RAG-промпты из 5 чанков; 16384 покрывает запрос целиком.
+      OLLAMA_CONTEXT_LENGTH: "16384"
     devices:
       - /dev/kfd
       - /dev/dri
@@ -246,6 +249,9 @@ services:
       AI__Chat__Endpoint: http://ollama:11434/v1
       AI__Chat__ApiKey: ollama
       AI__Chat__Model: qwen3:8b
+      # Локальная qwen3:8b: отключаем <think> (reasoning_effort=none), иначе размышления
+      # съедают лимит вывода и tool_calls в 1C-сценариях не формируются (контекст 4096).
+      AI__Chat__DisableThinking: "true"
       AI__Embedding__Endpoint: http://ollama:11434/v1
       AI__Embedding__ApiKey: ollama
       AI__Embedding__Model: bge-m3
@@ -253,9 +259,9 @@ services:
       # OTLP-трейсинг (HTTP, PostgreSQL, ClickHouse, RAG/MCP) в Jaeger из профиля observability.
       OpenTelemetry__OtlpEndpoint: http://jaeger:4317
       # 1C:Enterprise OData (read-only). BaseUrl пуст -> встроенный mock/demo-провайдер.
-      OneC__BaseUrl: ""
-      OneC__Username: ""
-      OneC__Password: ""
+      OneC__BaseUrl: "${ONEC_BASE_URL:-}"
+      OneC__Username: "${ONEC_USERNAME:-}"
+      OneC__Password: "${ONEC_PASSWORD:-}"
       OneC__Token: ""
       OneC__TimeoutSeconds: "5"
       OneC__Top: "20"

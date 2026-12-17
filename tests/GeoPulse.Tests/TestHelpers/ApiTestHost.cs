@@ -14,6 +14,9 @@ internal static class ApiTestHost
         builder.Services.AddControllers()
             .AddApplicationPart(typeof(AnalyticsController).Assembly);
         builder.Services.AddProblemDetails();
+        // Настройки чат-модели по умолчанию: контроллеры, которым нужен AiChatOptions
+        // (DocumentsController), конструируются без конфигурации в in-memory тестах.
+        builder.Services.AddSingleton(new AiChatOptions());
 
         configureServices(builder.Services);
 

@@ -13,8 +13,11 @@ namespace GeoPulse.Mcp.Mcp
     /// </summary>
     public sealed class GeopulseToolSet
     {
-        /// <summary>Число регистрируемых инструментов (GeoPulse x3 + 1C x2).</summary>
-        public const int ToolCount = 5;
+        /// <summary>Число регистрируемых инструментов (GeoPulse x3 + 1C чтение x2 + 1C черновики x2).</summary>
+        public const int ToolCount = 7;
+
+        /// <summary>Число read-only инструментов (первые пять; create-инструменты не read-only).</summary>
+        private const int ReadOnlyToolCount = 5;
 
         /// <summary>Имена инструментов (совпадают с MCP tool name).</summary>
         public static readonly IReadOnlyList<string> ToolNames =
@@ -23,7 +26,9 @@ namespace GeoPulse.Mcp.Mcp
             "get_production_metrics",
             "get_production_forecast",
             "get_1c_warehouse_stock",
-            "get_1c_maintenance_orders"
+            "get_1c_maintenance_orders",
+            "create_1c_issue_request",
+            "create_1c_purchase_request"
         ];
 
         /// <summary>Конструктор.</summary>
@@ -44,13 +49,19 @@ namespace GeoPulse.Mcp.Mcp
                 CreateFunction(oneC, nameof(OneCTools.Get1CWarehouseStockAsync), ToolNames[3],
                     "Warehouse stock (submersible pumps/ESP, tubing, valves) from 1C:Enterprise."),
                 CreateFunction(oneC, nameof(OneCTools.Get1CMaintenanceOrdersAsync), ToolNames[4],
-                    "Well workover and equipment procurement requests from 1C:Enterprise.")
+                    "Well workover and equipment procurement requests from 1C:Enterprise."),
+                CreateFunction(oneC, nameof(OneCTools.Create1CIssueRequestAsync), ToolNames[5],
+                    "Create an unposted warehouse issue draft (OrderType=issue) in 1C when stock is available."),
+                CreateFunction(oneC, nameof(OneCTools.Create1CPurchaseRequestAsync), ToolNames[6],
+                    "Create an unposted procurement request draft (OrderType=procurement) in 1C when stock is 0.")
             };
 
+            // Первые пять инструментов — read-only (чтение), два create-инструмента — запись
+            // (создают непроведённые черновики заявок в 1C), поэтому ReadOnly = false.
             Tools = Functions
-                .Select(function => McpServerTool.Create(
+                .Select((function, index) => McpServerTool.Create(
                     function,
-                    new McpServerToolCreateOptions { ReadOnly = true }))
+                    new McpServerToolCreateOptions { ReadOnly = index < ReadOnlyToolCount }))
                 .ToList();
         }
 

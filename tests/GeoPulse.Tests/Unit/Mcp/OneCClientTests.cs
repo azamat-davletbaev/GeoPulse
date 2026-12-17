@@ -138,17 +138,66 @@ public sealed class OneCClientTests
     }
 
     [Fact]
-    public async Task MockClient_ReturnsRealisticFilteredData()
+    public async Task MockClient_ReturnsExactVolveStockItems()
     {
         var mock = new MockOneCClient();
 
-        var stock = await mock.GetWarehouseStockAsync("ESP", "VOLVE");
-        Assert.NotEmpty(stock);
-        Assert.All(stock, item => Assert.Equal("ESP", item.Category));
-        Assert.Contains(stock, item => item.Name.Contains("ЭЦН", StringComparison.Ordinal));
+        var stock = await mock.GetWarehouseStockAsync(null, "VOLVE");
 
-        var orders = await mock.GetMaintenanceOrdersAsync("VOLVE", null);
-        Assert.NotEmpty(orders);
-        Assert.All(orders, order => Assert.Contains("VOLVE", order.WellOrField, StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(3, stock.Count);
+        Assert.All(stock, item => Assert.Equal("VOLVE", item.WellOrField));
+        Assert.All(stock, item => Assert.Equal("Склад А (Волга)", item.Warehouse));
+
+        var pump = Assert.Single(stock, item => item.Code == "ППД-001");
+        Assert.Equal(0, pump.Quantity);
+
+        var gasLift = Assert.Single(stock, item => item.Code == "ГЛК-001");
+        Assert.Equal(3, gasLift.Quantity);
+
+        var wellhead = Assert.Single(stock, item => item.Code == "УЗ-001");
+        Assert.Equal(2, wellhead.Quantity);
+    }
+
+    [Fact]
+    public async Task MockClient_CreateMaintenanceOrder_PersistsDraftAndIsListed()
+    {
+        var mock = new MockOneCClient();
+
+        var created = await mock.CreateMaintenanceOrderAsync(
+            "procurement", "VOLVE / 15/9-F-5", "ППД-001 Water Injection Pump", 1, "High");
+
+        Assert.Equal("procurement", created.OrderType);
+        Assert.Equal("Черновик", created.Status);
+        Assert.Equal("VOLVE / 15/9-F-5", created.WellOrField);
+        Assert.Equal("ППД-001 Water Injection Pump", created.Equipment);
+        Assert.Equal(1, created.Quantity);
+        Assert.StartsWith("ЗК-", created.Number, StringComparison.Ordinal);
+
+        var orders = await mock.GetMaintenanceOrdersAsync("15/9-F-5", "Черновик");
+        var draft = Assert.Single(orders, order => order.Number == created.Number);
+        Assert.Equal("procurement", draft.OrderType);
+    }
+
+    [Fact]
+    public async Task MockClient_CreateMaintenanceOrder_IsThreadSafeUnderConcurrency()
+    {
+        var mock = new MockOneCClient();
+
+        var creations = Enumerable.Range(0, 16)
+            .Select(index => mock.CreateMaintenanceOrderAsync(
+                index % 2 == 0 ? "issue" : "procurement",
+                "VOLVE",
+                $"Item-{index}",
+                1,
+                "High"))
+            .ToArray();
+        var created = await Task.WhenAll(creations);
+
+        Assert.Equal(16, created.Length);
+        Assert.Equal(16, created.Select(order => order.Number).Distinct().Count());
+        Assert.All(created, order => Assert.Equal("Черновик", order.Status));
+
+        var drafts = await mock.GetMaintenanceOrdersAsync("VOLVE", "Черновик");
+        Assert.Equal(16, drafts.Count(order => order.Status == "Черновик"));
     }
 }

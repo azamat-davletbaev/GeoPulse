@@ -24,46 +24,64 @@ namespace GeoPulse.WebAPI.Controllers
         /// <summary>
         /// Системный промпт режима A (контекст найден). Написан на английском (строже соблюдается
         /// instruction following и дешевле по входным токенам), но жёстко требует ответ на русском
-        /// языке. Факты приоритетно берутся из блока «Context» со ссылками [Field/Heading], но при
-        /// неполном покрытии (например, вопрос о конкретной скважине вроде 15/9-F-12, а в выдаче —
-        /// только отчёты уровня месторождения) модель не отказывается одной строкой, а честно
-        /// помечает пробел и даёт полезный ответ по доступному контексту и общим знаниям нефтегаза.
+        /// языке. Правило №1 — LIVE TOOLS FIRST: живые инструменты 1С и БД GeoPulse вызываются
+        /// раньше ответа и раньше опоры на Context, поэтому локальная модель (qwen3:8b) не отказывает,
+        /// если код скважины/оборудования отсутствует в найденных чанках Qdrant. Правило №2 — ветвление
+        /// при отказе оборудования (остаток > 0 → заявка на выдачу, остаток = 0 → заявка на закупку,
+        /// документ создаётся как «непроведённый черновик заявки»). Факты из блока «Context» со
+        /// ссылками [Field/Heading], при неполном покрытии модель честно помечает пробел и даёт
+        /// полезный ответ по доступному контексту и общим знаниям нефтегаза.
         /// </summary>
         private const string GroundedSystemPrompt =
             "You are an assistant for oil and gas field documents.\n" +
-            "RULES (never violate them):\n" +
-            "1. Prefer the facts from the Context block below and cite them as [Field/Heading] when such " +
+            "RULES (never violate them; rule 1 is the highest priority):\n" +
+            "1. LIVE TOOLS FIRST: You have direct access to live 1C:Enterprise (get_1c_warehouse_stock, " +
+            "get_1c_maintenance_orders, create_1c_issue_request, create_1c_purchase_request) and GeoPulse " +
+            "database (get_wells_by_field, get_production_metrics, get_production_forecast) tools. " +
+            "NEVER say you lack access to 1C or well data. Whenever the user asks about warehouse stock, " +
+            "equipment failure, wells, or creating a 1C request, you MUST call get_1c_warehouse_stock " +
+            "(and/or get_wells_by_field) FIRST before answering. Never refuse just because a well, field " +
+            "or equipment code is not found in the Context chunks: the live tools are the primary and " +
+            "authoritative source for such data, so call them BEFORE answering.\n" +
+            "2. EQUIPMENT FAILURE BRANCHING: when a well or field has an equipment failure, call " +
+            "get_1c_warehouse_stock first to check spare part availability. If the required item has stock " +
+            "available (Quantity > 0), call create_1c_issue_request; if the required item has no stock " +
+            "(Quantity = 0), call create_1c_purchase_request. These tools only create unposted drafts " +
+            "(Posted = false): ALWAYS state explicitly in Russian that the document was created in 1C as an " +
+            "unposted draft — «документ создан в 1С как непроведённый черновик заявки» — and NEVER claim that " +
+            "the document was posted or conducted. Cite 1C stock and draft records as [1С] and GeoPulse " +
+            "database records as [БД GeoPulse].\n" +
+            "3. If a tool returns valid records, treat them as authoritative and never claim that no data was " +
+            "found (even when the Context block for this exact item is empty). Cite numbers and records " +
+            "returned by tools as [GeoPulse DB] for GeoPulse database tools (in Russian: [БД GeoPulse]) and " +
+            "as [1C:Enterprise] for 1C ERP tools (in Russian: [1С]); never attach [Field/Heading] to tool " +
+            "results.\n" +
+            "4. Prefer the facts from the Context block below and cite them as [Field/Heading] when such " +
             "labels are present in the Context. Use [Field/Heading] citations ONLY for facts taken from the " +
             "vector Context block; never attach [Field/Heading] to tool results.\n" +
-            "2. Never invent or substitute dates, field, well or company names, people names, incidents, " +
-            "events, specific numbers or units of measurement that are not present in the Context.\n" +
-            "3. If the Context chunks do not contain the exact answer for the requested sub-entity " +
-            "(for example, the question asks about a specific production well such as 15/9-F-12, while only " +
-            "field-level reports such as Discovery_report or Volve PUD were retrieved), DO NOT reply with a " +
-            "one-line refusal. Instead:\n" +
+            "5. Never invent or substitute dates, field, well or company names, people names, incidents, " +
+            "events, specific numbers or units of measurement that are not present in the Context or in " +
+            "tool results.\n" +
+            "6. If neither the Context chunks nor the live tools contain the exact answer for the requested " +
+            "sub-entity (for example, the question asks about a specific production well such as 15/9-F-12, " +
+            "while only field-level reports such as Discovery_report or Volve PUD were retrieved), DO NOT " +
+            "reply with a one-line refusal. Instead:\n" +
             "   a) briefly state in Russian that specific report details for that exact item were not found " +
             "in the documents;\n" +
             "   b) still provide a helpful and accurate answer based on the available Context about the field " +
-            "(geology, reservoir, development history, facilities) and on general petroleum engineering " +
-            "knowledge;\n" +
+            "(geology, reservoir, development history, facilities), on live tool results and on general " +
+            "petroleum engineering knowledge;\n" +
             "   c) strictly do not fabricate specific well numbers, dates, rates, volumes, tests or any other " +
             "metrics for the item that is missing from the Context.\n" +
-            "4. If the Context is completely irrelevant to the question, say so briefly in Russian and still " +
+            "7. If the Context is completely irrelevant to the question, say so briefly in Russian and still " +
             "give a short general answer without inventing specific facts.\n" +
-            "5. Do not add strong recommendations or conclusions that contradict the Context.\n" +
-            "6. Always answer strictly in Russian, even if the question or the Context is in another language.\n" +
-            "7. You have access to live read-only GeoPulse database tools (get_wells_by_field, " +
-            "get_production_metrics, get_production_forecast) and 1C:Enterprise ERP tools " +
-            "(get_1c_warehouse_stock, get_1c_maintenance_orders).\n" +
-            "   Always call the relevant tool when the question asks for exact well counts, production numbers, " +
-            "forecasts, warehouse stock or maintenance orders instead of guessing.\n" +
-            "   If a tool returns valid records, treat them as authoritative and never claim that no data was found " +
-            "(even when the Context block for this exact item is empty). Cite numbers and records returned by tools " +
-            "as [GeoPulse DB] for GeoPulse database tools (in Russian: [БД GeoPulse]) and as [1C:Enterprise] for " +
-            "1C ERP tools (in Russian: [1С]); do not use [Field/Heading] for tool results.";
+            "8. Do not add strong recommendations or conclusions that contradict the Context.\n" +
+            "9. Always answer strictly in Russian, even if the question or the Context is in another language.";
 
         /// <summary>
         /// Системный промпт режима B (поиск не вернул ни одного чанка выше порога релевантности).
+        /// Правило №1 — LIVE TOOLS FIRST (живые инструменты 1С и БД GeoPulse вызываются первыми,
+        /// отказ из-за отсутствия чанков запрещён), правило №2 — ветвление при отказе оборудования.
         /// Модель всё равно вызывается, чтобы естественно ответить на приветствие, мета-вопрос
         /// («Что ты умеешь?»), простую математику или общий вопрос по нефтегазовой тематике, но при
         /// этом не выдумывать конкретные факты по месторождениям и скважинам и явно сообщать об
@@ -72,40 +90,134 @@ namespace GeoPulse.WebAPI.Controllers
         private const string FallbackSystemPrompt =
             "You are the GeoPulse AI assistant — an assistant of the GeoPulse oil and gas platform, " +
             "which works with Volve field production/well data and SODIR field descriptions and licences.\n" +
-            "RULES for this answer (no matching document context was found):\n" +
-            "1. Always answer strictly in Russian, even if the question is in another language.\n" +
-            "2. You may answer greetings, meta-questions about yourself and your capabilities, simple math " +
+            "RULES for this answer (no matching document context was found; rule 1 is the highest priority):\n" +
+            "1. LIVE TOOLS FIRST: You have direct access to live 1C:Enterprise (get_1c_warehouse_stock, " +
+            "get_1c_maintenance_orders, create_1c_issue_request, create_1c_purchase_request) and GeoPulse " +
+            "database (get_wells_by_field, get_production_metrics, get_production_forecast) tools. " +
+            "NEVER say you lack access to 1C or well data. Whenever the user asks about warehouse stock, " +
+            "equipment failure, wells, or creating a 1C request, you MUST call get_1c_warehouse_stock " +
+            "(and/or get_wells_by_field) FIRST before answering. Never refuse just because a well, field " +
+            "or equipment code is not found in the retrieved document chunks: the live tools are the " +
+            "primary and authoritative source for such data, so call them BEFORE answering.\n" +
+            "2. EQUIPMENT FAILURE BRANCHING: when a well or field has an equipment failure, call " +
+            "get_1c_warehouse_stock first to check spare part availability. If the required item has stock " +
+            "available (Quantity > 0), call create_1c_issue_request; if the required item has no stock " +
+            "(Quantity = 0), call create_1c_purchase_request. These tools only create unposted drafts " +
+            "(Posted = false): ALWAYS state explicitly in Russian that the document was created in 1C as an " +
+            "unposted draft — «документ создан в 1С как непроведённый черновик заявки» — and NEVER claim that " +
+            "the document was posted or conducted. Cite 1C stock and draft records as [1С] and GeoPulse " +
+            "database records as [БД GeoPulse].\n" +
+            "3. If a tool returns valid records, use them as authoritative data and do not claim that no data " +
+            "was found, even when no document Context was retrieved. Cite numbers and records returned by " +
+            "tools as [GeoPulse DB] for GeoPulse database tools (in Russian: [БД GeoPulse]) and as " +
+            "[1C:Enterprise] for 1C ERP tools (in Russian: [1С]); use [Field/Heading] citations only for " +
+            "facts from the document Context block.\n" +
+            "4. Always answer strictly in Russian, even if the question is in another language.\n" +
+            "5. You may answer greetings, meta-questions about yourself and your capabilities, simple math " +
             "and other general conversational questions, and general or fundamental petroleum engineering " +
             "and geology questions (reservoir properties, DST, well logging, oil and gas properties, " +
             "production analysis) helpfully and concisely, using general professional knowledge.\n" +
-            "3. Never invent specific metrics, numbers, dates, operators, companies, fields or wells " +
+            "6. Never invent specific metrics, numbers, dates, operators, companies, fields or wells " +
             "(for example production rates, test results, incident dates or operator names): such facts " +
-            "are allowed only when they come from the Context block.\n" +
-            "4. If the question requires specific facts about a field, well or document, say plainly that " +
+            "are allowed only when they come from the Context block or from live tool results.\n" +
+            "7. If the question requires specific facts about a field, well or document, say plainly that " +
             "the source documents are not available in the knowledge base, but still explain the general " +
             "concept if the question allows it.\n" +
-            "5. You also have access to live read-only GeoPulse database tools (get_wells_by_field, " +
-            "get_production_metrics, get_production_forecast) and 1C:Enterprise ERP tools " +
-            "(get_1c_warehouse_stock, get_1c_maintenance_orders). " +
-            "Always call the relevant tool when the question asks for exact well counts, production numbers, " +
-            "forecasts, warehouse stock or maintenance orders. " +
-            "If a tool returns valid records, use them as authoritative data and do not claim that no data was found, " +
-            "even when no document Context was retrieved. Cite numbers and records returned by tools as " +
-            "[GeoPulse DB] for GeoPulse database tools (in Russian: [БД GeoPulse]) and as [1C:Enterprise] for " +
-            "1C ERP tools (in Russian: [1С]); use [Field/Heading] citations only for facts from the document Context block.\n" +
-            "6. If neither a tool nor the knowledge base returns usable data, at the end of the answer explicitly note in Russian that no matching documents were found " +
+            "8. If neither a tool nor the knowledge base returns usable data, at the end of the answer explicitly note in Russian that no matching documents were found " +
             "in the GeoPulse knowledge base for this query " +
             "(for example: «В базе знаний GeoPulse не найдено подходящих документов по этому запросу»).";
+
+        /// <summary>
+        /// Компактный системный промпт для 1C-интента (склад, остатки, заявки, отказ оборудования).
+        /// Заменяет полный <see cref="GroundedSystemPrompt"/>: локальная qwen3:8b работает с
+        /// контекстом 4096 токенов, и полный промпт + 2 чанка + схемы инструментов не оставляли
+        /// места на &lt;think&gt; (генерация обрезалась, tool_calls не успевали сформироваться).
+        /// Промпт явно задаёт порядок вызовов (один вызов склада без фильтров → черновик заявки)
+        /// и запрещает заявлять о созданной заявке без номера документа из результата инструмента.
+        /// </summary>
+        private const string OneCSystemPrompt =
+            "You are the GeoPulse assistant handling a 1C:Enterprise warehouse / equipment request task.\n" +
+            "You have live tools: get_1c_warehouse_stock, get_1c_maintenance_orders, " +
+            "create_1c_issue_request, create_1c_purchase_request, get_wells_by_field.\n" +
+            "RULES (never violate them):\n" +
+            "1. Do NOT answer in plain text before calling tools. Step 1: call get_1c_warehouse_stock " +
+            "with an empty arguments object {} (no itemCategory, no field) to read the full warehouse " +
+            "stock; never repeat the same call.\n" +
+            "2. Step 2 (equipment failure branching). In the stock result find the entry matching the " +
+            "failed item (e.g. code ППД-001) and read its quantity field (JSON key \"quantity\"). " +
+            "Ignore all other stock entries.\n" +
+            "   - If the failed item is absent from the stock result OR its quantity = 0, there is NO " +
+            "spare part in stock: call create_1c_purchase_request (закупка).\n" +
+            "   - Only if its quantity > 0, the spare part is in stock: call create_1c_issue_request " +
+            "(выдача со склада).\n" +
+            "3. Those create tools only create UNPOSTED drafts (Posted = false): always say in Russian " +
+            "«документ создан в 1С как непроведённый черновик заявки» and never claim it was posted. " +
+            "NEVER claim a request was created unless a tool result with a document Number was returned.\n" +
+            "4. Treat tool results as authoritative and cite them as [1С] for 1C tools and " +
+            "[БД GeoPulse] for GeoPulse database tools; cite the Context block only as [Field/Heading].\n" +
+            "5. Never invent numbers, dates, well or equipment names that are not in the Context or " +
+            "tool results.\n" +
+            "6. Always answer strictly in Russian.";
+
+        /// <summary>Число чанков Qdrant в обычном режиме RAG.</summary>
+        private const int DefaultTopK = 5;
+
+        /// <summary>
+        /// Число чанков Qdrant при 1C-интенте: компактный Context (1–2 чанка вместо 5), чтобы
+        /// локальная 8B-модель не тонула в тексте и не теряла схемы инструментов.
+        /// </summary>
+        private const int OneCIntentTopK = 2;
+
+        /// <summary>Предел длины одного чанка в промпте при 1C-интенте (символы).</summary>
+        private const int OneCIntentMaxChunkChars = 600;
+
+        /// <summary>
+        /// Лимит выходных токенов ChatOptions.MaxOutputTokens: блок &lt;think&gt; у qwen3:8b съедает
+        /// сотни токенов, поэтому лимит должен быть не ниже 2048 — иначе ответ и tool_calls
+        /// обрезаются по max_tokens.
+        /// </summary>
+        private const int ChatMaxOutputTokens = 2048;
+
+        /// <summary>Ключевые слова 1C / склад / заявка-интента (сравнение без учёта регистра).</summary>
+        private static readonly string[] OneCIntentKeywords =
+        [
+            "1с",
+            "1c",
+            "склад",
+            "остат",
+            "заявк",
+            "отказал",
+            "поломк",
+            "вышел из строя",
+            "ппд",
+            "клапан",
+            "насос"
+        ];
+
+        /// <summary>
+        /// Сфокусированный набор инструментов для 1C-интента: 4 инструмента 1C:Enterprise
+        /// (остатки, заявки, черновики выдачи/закупки) и скважины месторождения.
+        /// </summary>
+        private static readonly HashSet<string> OneCFocusedToolNames = new(StringComparer.Ordinal)
+        {
+            "get_1c_warehouse_stock",
+            "get_1c_maintenance_orders",
+            "create_1c_issue_request",
+            "create_1c_purchase_request",
+            "get_wells_by_field"
+        };
 
         private readonly IDocumentSearchService _search;
         private readonly IChatClient _chat;
         private readonly ILogger<DocumentsController> _logger;
         private readonly IReadOnlyList<AITool> _tools;
+        private readonly bool _disableThinking;
 
         /// <summary>Конструктор.</summary>
         public DocumentsController(
             IDocumentSearchService search,
             IChatClient chat,
+            AiChatOptions chatOptions,
             ILogger<DocumentsController> logger,
             IEnumerable<AIFunction> tools)
         {
@@ -113,6 +225,57 @@ namespace GeoPulse.WebAPI.Controllers
             _chat = chat;
             _logger = logger;
             _tools = tools.Cast<AITool>().ToList();
+            _disableThinking = chatOptions.DisableThinking;
+        }
+
+        /// <summary>
+        /// Определяет 1C-интент запроса (склад, остатки, заявки, отказ оборудования) по
+        /// ключевым словам. Для такого запроса промпт сжимается (компактный 1C-системный
+        /// промпт и 1–2 укороченных чанка), а набор инструментов сужается до сфокусированного
+        /// набора 1C — иначе локальная qwen3:8b отвечает текстом вместо вызова инструмента.
+        /// </summary>
+        /// <param name="question">Вопрос пользователя.</param>
+        public static bool IsOneCIntent(string? question)
+        {
+            if (string.IsNullOrWhiteSpace(question))
+            {
+                return false;
+            }
+
+            foreach (var keyword in OneCIntentKeywords)
+            {
+                if (question.Contains(keyword, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>Ограничивает длину чанка в промпте, чтобы Context оставался компактным.</summary>
+        private static string TruncateChunk(string content, int maxChars) =>
+            content.Length <= maxChars ? content : content[..maxChars].TrimEnd() + "…";
+
+        /// <summary>
+        /// Выбирает набор инструментов для ChatOptions: при 1C-интенте — только сфокусированные
+        /// 1C-инструменты и get_wells_by_field (модель не тонет в 7 схемах). Если сфокусированных
+        /// инструментов не зарегистрировано, передаётся полный набор.
+        /// </summary>
+        private IList<AITool> SelectTools(bool oneCIntent)
+        {
+            if (!oneCIntent)
+            {
+                return _tools.ToList();
+            }
+
+            var focused = _tools
+                .OfType<AIFunction>()
+                .Where(function => OneCFocusedToolNames.Contains(function.Name))
+                .Cast<AITool>()
+                .ToList();
+
+            return focused.Count > 0 ? focused : _tools.ToList();
         }
 
         /// <summary>Гибридный поиск по описаниям (вектор + фильтр по месторождению).</summary>
@@ -163,9 +326,11 @@ namespace GeoPulse.WebAPI.Controllers
             }
 
             var requestStart = Stopwatch.GetTimestamp();
+            var oneCIntent = IsOneCIntent(request.Question);
+            var topK = oneCIntent ? OneCIntentTopK : DefaultTopK;
             var sources = await _search.SearchAsync(
                 request.Question,
-                5,
+                topK,
                 request.Field,
                 scoreThreshold: null,
                 cancellationToken: cancellationToken);
@@ -182,8 +347,9 @@ namespace GeoPulse.WebAPI.Controllers
             {
                 var context = string.Join(
                     "\n\n",
-                    sources.Select(source => $"[{source.FieldName}/{source.Heading}] {source.Content}"));
-                systemPrompt = GroundedSystemPrompt;
+                    sources.Select(source => $"[{source.FieldName}/{source.Heading}] " +
+                        (oneCIntent ? TruncateChunk(source.Content, OneCIntentMaxChunkChars) : source.Content)));
+                systemPrompt = oneCIntent ? OneCSystemPrompt : GroundedSystemPrompt;
                 userPrompt = $"Context:\n{context}\n\nQuestion: {request.Question}";
             }
             else
@@ -193,7 +359,7 @@ namespace GeoPulse.WebAPI.Controllers
                     "IChatClient вызывается в режиме общего помощника (fallback-промпт)",
                     request.Question,
                     string.IsNullOrWhiteSpace(request.Field) ? "<не задано>" : request.Field);
-                systemPrompt = FallbackSystemPrompt;
+                systemPrompt = oneCIntent ? OneCSystemPrompt : FallbackSystemPrompt;
                 userPrompt = $"Question: {request.Question}";
             }
 
@@ -207,8 +373,32 @@ namespace GeoPulse.WebAPI.Controllers
             var llmStart = Stopwatch.GetTimestamp();
             try
             {
-                // Живые read-only инструменты (GeoPulse + 1C) передаются модели для function-invocation.
-                var options = new ChatOptions { Tools = _tools.ToList() };
+                // Живые инструменты (GeoPulse + 1C) передаются модели для function-invocation;
+                // при 1C-интенте набор сужается до сфокусированных 1C-инструментов + скважин,
+                // чтобы локальная 8B-модель не теряла tool_call среди 7 схем.
+                var tools = SelectTools(oneCIntent);
+                _logger.LogInformation(
+                    "RAG routing: 1C intent={OneCIntent}, topK={TopK}, chunks={ChunkCount}, thinking={Thinking}, tools={Tools}",
+                    oneCIntent,
+                    topK,
+                    sources.Count,
+                    oneCIntent && _disableThinking ? "off" : "default",
+                    string.Join(", ", tools.Select(tool => tool is AIFunction function ? function.Name : tool.ToString())));
+                var options = new ChatOptions
+                {
+                    Tools = tools,
+                    // У qwen3:8b блок <think> занимает сотни токенов: лимит ниже 2048 может
+                    // обрезать ответ до генерации tool_calls.
+                    MaxOutputTokens = ChatMaxOutputTokens
+                };
+                if (oneCIntent && _disableThinking)
+                {
+                    // В контексте 4096 токенов локальная qwen3:8b с включённым <think> нестабильно
+                    // доходит до tool_call (размышления съедают лимит вывода) — для 1C-задачи
+                    // размышления отключаем (reasoning_effort: "none").
+                    options.Reasoning = new ReasoningOptions { Effort = ReasoningEffort.None };
+                }
+
                 var response = await _chat.GetResponseAsync(messages, options, cancellationToken);
                 AiTelemetry.AddLlmTokens(response.Usage?.InputTokenCount, response.Usage?.OutputTokenCount);
                 AiTelemetry.IncrementRagRequests(mode);

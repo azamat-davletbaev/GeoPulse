@@ -14,6 +14,15 @@ namespace GeoPulse.AI
 
         /// <summary>Имя модели.</summary>
         public string Model { get; set; } = "qwen3:8b";
+
+        /// <summary>
+        /// Отключить режим размышлений (&lt;think&gt;) у локальных thinking-моделей (qwen3:8b):
+        /// в запрос уходит <c>reasoning_effort: "none"</c> (ChatOptions.Reasoning =
+        /// ReasoningEffort.None). Нужно для 1C-сценариев: длинный &lt;think&gt; съедает лимит
+        /// вывода и tool_calls не формируются. Прод-провайдер (deepseek-chat) этот параметр
+        /// не использует, поэтому по умолчанию false и включается только в локальном контуре.
+        /// </summary>
+        public bool DisableThinking { get; set; }
     }
 
     /// <summary>

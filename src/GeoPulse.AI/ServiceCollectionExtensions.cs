@@ -40,12 +40,18 @@ namespace GeoPulse.AI
             // UseFunctionInvocation: модель может вызывать зарегистрированные функции-инструменты
             // (дата-инструменты GeoPulse и 1C) и получать их результаты в рамках одного запроса.
             // Максимум 3 итерации tool-call защищает от зацикливания и контролирует расход токенов.
+            // IncludeDetailedErrors: при ошибке инструмента (например, 1C недоступна) модель получает
+            // текст нашего curated-исключения, а не общее «Error: Function failed.».
             services.AddSingleton<IChatClient>(_ =>
             {
                 var client = CreateOpenAiClient(chat.Endpoint, chat.ApiKey);
                 return client.GetChatClient(chat.Model).AsIChatClient()
                     .AsBuilder()
-                    .UseFunctionInvocation(configure: functionClient => functionClient.MaximumIterationsPerRequest = 3)
+                    .UseFunctionInvocation(configure: functionClient =>
+                    {
+                        functionClient.MaximumIterationsPerRequest = 3;
+                        functionClient.IncludeDetailedErrors = true;
+                    })
                     .Build();
             });
 

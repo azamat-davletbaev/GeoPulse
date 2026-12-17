@@ -4,7 +4,7 @@ using ModelContextProtocol.Server;
 
 namespace GeoPulse.Tests.Unit.Mcp;
 
-/// <summary>Регистрация MCP-инструментов: 5 AIFunction и 5 McpServerTool с ожидаемыми именами.</summary>
+/// <summary>Регистрация MCP-инструментов: 7 AIFunction и 7 McpServerTool с ожидаемыми именами.</summary>
 public sealed class McpToolRegistrationTests
 {
     private sealed class StubMetrics : IProductionMetricsService
@@ -38,27 +38,50 @@ public sealed class McpToolRegistrationTests
     }
 
     [Fact]
-    public void AddGeoPulseMcp_RegistersFiveFunctionsWithExpectedNames()
+    public void AddGeoPulseMcp_RegistersAllFunctionsWithExpectedNames()
     {
         using var provider = BuildProvider();
 
         var toolSet = provider.GetRequiredService<GeopulseToolSet>();
 
+        Assert.Equal(7, GeopulseToolSet.ToolCount);
         Assert.Equal(GeopulseToolSet.ToolCount, toolSet.Functions.Count);
         Assert.Equal(
             GeopulseToolSet.ToolNames.OrderBy(name => name),
             toolSet.Functions.Select(function => function.Name).OrderBy(name => name));
-        Assert.Equal(5, provider.GetServices<AIFunction>().Count());
+        Assert.Equal(7, provider.GetServices<AIFunction>().Count());
+        Assert.Contains("create_1c_issue_request", GeopulseToolSet.ToolNames);
+        Assert.Contains("create_1c_purchase_request", GeopulseToolSet.ToolNames);
     }
 
     [Fact]
-    public void AddGeoPulseMcp_RegistersFiveMcpServerTools()
+    public void AddGeoPulseMcp_RegistersAllMcpServerTools()
     {
         using var provider = BuildProvider();
 
         var tools = provider.GetServices<McpServerTool>().ToList();
 
-        Assert.Equal(GeopulseToolSet.ToolCount, tools.Count);
+        Assert.Equal(7, tools.Count);
+    }
+
+    [Fact]
+    public void AddGeoPulseMcp_MarksFirstFiveReadOnlyAndCreateToolsNot()
+    {
+        using var provider = BuildProvider();
+
+        var toolSet = provider.GetRequiredService<GeopulseToolSet>();
+
+        for (var index = 0; index < toolSet.Tools.Count; index++)
+        {
+            var expectedReadOnly = index < 5;
+            var actualReadOnly = toolSet.Tools[index].ProtocolTool.Annotations?.ReadOnlyHint ?? false;
+            Assert.Equal(expectedReadOnly, actualReadOnly);
+        }
+
+        Assert.Equal("create_1c_issue_request", toolSet.Tools[5].ProtocolTool.Name);
+        Assert.False(toolSet.Tools[5].ProtocolTool.Annotations?.ReadOnlyHint ?? false);
+        Assert.Equal("create_1c_purchase_request", toolSet.Tools[6].ProtocolTool.Name);
+        Assert.False(toolSet.Tools[6].ProtocolTool.Annotations?.ReadOnlyHint ?? false);
     }
 
     [Fact]

@@ -1,22 +1,23 @@
 namespace GeoPulse.Mcp.OneC
 {
     /// <summary>
-    /// Встроенный demo/mock-провайдер 1C: реалистичные остатки склада (ЭЦН, НКТ, задвижки)
-    /// и заявки на ремонт/закупку. Используется, когда <c>OneC:BaseUrl</c> пуст.
+    /// Встроенный demo/mock-провайдер 1C: остатки склада Volve (насос ППД, газлифтный и устьевой
+    /// клапаны) и заявки на ремонт/закупку. Используется, когда <c>OneC:BaseUrl</c> пуст.
+    /// Созданные черновики заявок хранятся в потокобезопасном in-memory списке.
     /// </summary>
     public sealed class MockOneCClient : IOneCClient
     {
+        private const string DraftStatus = "Черновик";
+        private const string IssueOrderType = "issue";
+        private const string ProcurementOrderType = "procurement";
+        private const string VolveWarehouse = "Склад А (Волга)";
+
         private static readonly IReadOnlyList<WarehouseStockItem> Stock =
             new List<WarehouseStockItem>
             {
-                new("ЭЦН-5-35-1200", "Установка электроцентробежного насоса ЭЦН 5-35-1200", "ESP", "шт", 6, 1, "Склад А (Волга)", "VOLVE"),
-                new("ЭЦН-5-50-1500", "Установка ЭЦН 5-50-1500", "ESP", "шт", 3, 1, "Склад А (Волга)", "VOLVE"),
-                new("ЭЦН-10-100-2000", "Установка ЭЦН 10-100-2000", "ESP", "шт", 2, 0, "Склад Б (Север)", null),
-                new("НКТ-89x6.5", "Труба насосно-компрессорная 89×6.5 мм", "tubing", "м", 1480, 220, "Склад А (Волга)", "VOLVE"),
-                new("НКТ-73x5.5", "Труба насосно-компрессорная 73×5.5 мм", "tubing", "м", 960, 120, "Склад Б (Север)", null),
-                new("ЗМС-65x210", "Задвижка ЗМС 65×210", "valves", "шт", 14, 2, "Склад А (Волга)", null),
-                new("ЗКС-65x210", "Задвижка ЗКС 65×210", "valves", "шт", 9, 1, "Склад Б (Север)", "VOLVE"),
-                new("КШ-65x210", "Кран шаровой КШ 65×210", "valves", "шт", 5, 0, "Склад А (Волга)", null)
+                new("ППД-001", "Water Injection Pump", "pumps", "шт", 0, 0, VolveWarehouse, "VOLVE"),
+                new("ГЛК-001", "Gas Lift Valve", "valves", "шт", 3, 0, VolveWarehouse, "VOLVE"),
+                new("УЗ-001", "Wellhead Valve", "valves", "шт", 2, 0, VolveWarehouse, "VOLVE")
             };
 
         private static readonly IReadOnlyList<MaintenanceOrder> Orders =
@@ -29,6 +30,11 @@ namespace GeoPulse.Mcp.OneC
                 new("ТР-000423", "2026-12-09", "workover", "Закрыт", "VOLVE / 15-9-F-11", "Гидродинамическая обработка призабойной зоны", 1, "Низкий"),
                 new("ЗК-000157", "2026-12-12", "procurement", "Открыт", "VOLVE", "Закупка задвижек ЗМС 65×210 (4 шт)", 4, "Средний")
             };
+
+        private readonly List<MaintenanceOrder> _drafts = new();
+        private readonly object _draftsLock = new();
+        private int _issueSequence;
+        private int _procurementSequence;
 
         /// <inheritdoc />
         public Task<IReadOnlyList<WarehouseStockItem>> GetWarehouseStockAsync(
@@ -59,7 +65,7 @@ namespace GeoPulse.Mcp.OneC
             string? status,
             CancellationToken cancellationToken = default)
         {
-            var query = Orders.AsEnumerable();
+            var query = SnapshotOrders().AsEnumerable();
 
             if (!string.IsNullOrWhiteSpace(field))
             {
@@ -74,6 +80,73 @@ namespace GeoPulse.Mcp.OneC
             }
 
             return Task.FromResult<IReadOnlyList<MaintenanceOrder>>(query.Take(20).ToList());
+        }
+
+        /// <inheritdoc />
+        public Task<MaintenanceOrder> CreateMaintenanceOrderAsync(
+            string orderType,
+            string wellOrField,
+            string equipment,
+            double quantity,
+            string priority,
+            CancellationToken cancellationToken = default)
+        {
+            var normalizedType = NormalizeOrderType(orderType);
+
+            MaintenanceOrder created;
+            lock (_draftsLock)
+            {
+                int sequence;
+                string prefix;
+                if (normalizedType == IssueOrderType)
+                {
+                    sequence = ++_issueSequence;
+                    prefix = "ВЗ";
+                }
+                else
+                {
+                    sequence = ++_procurementSequence;
+                    prefix = "ЗК";
+                }
+
+                created = new MaintenanceOrder(
+                    $"{prefix}-{sequence:D6}",
+                    DateTime.UtcNow.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),
+                    normalizedType,
+                    DraftStatus,
+                    wellOrField,
+                    equipment,
+                    quantity,
+                    priority ?? string.Empty);
+                _drafts.Add(created);
+            }
+
+            return Task.FromResult(created);
+        }
+
+        private IReadOnlyList<MaintenanceOrder> SnapshotOrders()
+        {
+            lock (_draftsLock)
+            {
+                return Orders.Concat(_drafts).ToList();
+            }
+        }
+
+        private static string NormalizeOrderType(string orderType)
+        {
+            if (string.Equals(orderType, IssueOrderType, StringComparison.OrdinalIgnoreCase))
+            {
+                return IssueOrderType;
+            }
+
+            if (string.Equals(orderType, ProcurementOrderType, StringComparison.OrdinalIgnoreCase))
+            {
+                return ProcurementOrderType;
+            }
+
+            throw new ArgumentException(
+                $"Недопустимый тип заявки 1C «{orderType}»: ожидается {IssueOrderType} или {ProcurementOrderType}.",
+                nameof(orderType));
         }
 
         private static bool Matches(string? value, string target) =>
