@@ -86,6 +86,8 @@ builder.Services.AddScoped<ForecastService>();
 // инструменты GeoPulse/1C. Адаптеры портов — singleton (scoped-зависимости резолвятся внутри
 // через scope), поэтому инструменты тоже singleton. Без отдельного контейнера.
 builder.Services.AddSingleton<ISodirProductionReader, SodirProductionReader>();
+builder.Services.AddSingleton<ISodirWellboreReader, SodirWellboreReader>();
+builder.Services.AddSingleton<ISodirLicenceReader, SodirLicenceReader>();
 builder.Services.AddSingleton<IProductionMetricsService, ProductionMetricsService>();
 builder.Services.AddSingleton<IProductionForecastService, ProductionForecastService>();
 builder.Services.AddGeoPulseMcp(builder.Configuration);

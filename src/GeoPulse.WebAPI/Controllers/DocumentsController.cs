@@ -26,7 +26,9 @@ namespace GeoPulse.WebAPI.Controllers
         /// instruction following и дешевле по входным токенам), но жёстко требует ответ на русском
         /// языке. Правило №1 — LIVE TOOLS FIRST: живые инструменты 1С и БД GeoPulse вызываются
         /// раньше ответа и раньше опоры на Context, поэтому локальная модель (qwen3:8b) не отказывает,
-        /// если код скважины/оборудования отсутствует в найденных чанках Qdrant. Правило №2 — ветвление
+        /// если код скважины/оборудования отсутствует в найденных чанках Qdrant. Там же — маршрутизация
+        /// объектов карты: конкретный ствол (25/11-8, 17/4-1, 15/9-F-12) → get_wellbore_info,
+        /// конкретная лицензия (1174 S, 1283) → get_licence_info. Правило №2 — ветвление
         /// при отказе оборудования (остаток > 0 → заявка на выдачу, остаток = 0 → заявка на закупку,
         /// документ создаётся как «непроведённый черновик заявки»). Факты из блока «Context» со
         /// ссылками [Field/Heading], при неполном покрытии модель честно помечает пробел и даёт
@@ -37,10 +39,17 @@ namespace GeoPulse.WebAPI.Controllers
             "RULES (never violate them; rule 1 is the highest priority):\n" +
             "1. LIVE TOOLS FIRST: You have direct access to live 1C:Enterprise (get_1c_warehouse_stock, " +
             "get_1c_maintenance_orders, create_1c_issue_request, create_1c_purchase_request) and GeoPulse " +
-            "database (get_wells_by_field, get_production_metrics, get_production_forecast) tools. " +
+            "database (get_wells_by_field, get_wellbore_info, get_licence_info, get_production_metrics, " +
+            "get_production_forecast) tools. " +
             "NEVER say you lack access to 1C or well data. Whenever the user asks about warehouse stock, " +
             "equipment failure, wells, or creating a 1C request, you MUST call get_1c_warehouse_stock " +
-            "(and/or get_wells_by_field) FIRST before answering. Never refuse just because a well, field " +
+            "(and/or get_wells_by_field) FIRST before answering. " +
+            "WELLBORE / LICENCE ROUTING: when the question names a specific wellbore (e.g. 25/11-8, " +
+            "17/4-1, 15/9-F-12, «Расскажи о стволе 25/11-8»), you MUST call get_wellbore_info with that " +
+            "wellbore name; when it names a specific production licence (e.g. 1174 S, PL 1174 S, 1283, " +
+            "PL 1283, «Расскажи о лицензии 1174 S»), you MUST call get_licence_info with that licence " +
+            "name; for a field-level question call get_wells_by_field (and/or get_production_metrics). " +
+            "Never refuse just because a well, field " +
             "or equipment code is not found in the Context chunks: the live tools are the primary and " +
             "authoritative source for such data, so call them BEFORE answering.\n" +
             "2. EQUIPMENT FAILURE BRANCHING: when a well or field has an equipment failure, call " +
@@ -54,8 +63,9 @@ namespace GeoPulse.WebAPI.Controllers
             "3. If a tool returns valid records, treat them as authoritative and never claim that no data was " +
             "found (even when the Context block for this exact item is empty). Cite numbers and records " +
             "returned by tools as [GeoPulse DB] for GeoPulse database tools (in Russian: [БД GeoPulse]) and " +
-            "as [1C:Enterprise] for 1C ERP tools (in Russian: [1С]); never attach [Field/Heading] to tool " +
-            "results.\n" +
+            "as [1C:Enterprise] for 1C ERP tools (in Russian: [1С]); get_wellbore_info and get_licence_info " +
+            "return GeoPulse database records, so always cite them as [БД GeoPulse]; never attach " +
+            "[Field/Heading] to tool results.\n" +
             "4. Prefer the facts from the Context block below and cite them as [Field/Heading] when such " +
             "labels are present in the Context. Use [Field/Heading] citations ONLY for facts taken from the " +
             "vector Context block; never attach [Field/Heading] to tool results.\n" +
@@ -93,10 +103,17 @@ namespace GeoPulse.WebAPI.Controllers
             "RULES for this answer (no matching document context was found; rule 1 is the highest priority):\n" +
             "1. LIVE TOOLS FIRST: You have direct access to live 1C:Enterprise (get_1c_warehouse_stock, " +
             "get_1c_maintenance_orders, create_1c_issue_request, create_1c_purchase_request) and GeoPulse " +
-            "database (get_wells_by_field, get_production_metrics, get_production_forecast) tools. " +
+            "database (get_wells_by_field, get_wellbore_info, get_licence_info, get_production_metrics, " +
+            "get_production_forecast) tools. " +
             "NEVER say you lack access to 1C or well data. Whenever the user asks about warehouse stock, " +
             "equipment failure, wells, or creating a 1C request, you MUST call get_1c_warehouse_stock " +
-            "(and/or get_wells_by_field) FIRST before answering. Never refuse just because a well, field " +
+            "(and/or get_wells_by_field) FIRST before answering. " +
+            "WELLBORE / LICENCE ROUTING: when the question names a specific wellbore (e.g. 25/11-8, " +
+            "17/4-1, 15/9-F-12, «Расскажи о стволе 25/11-8»), you MUST call get_wellbore_info with that " +
+            "wellbore name; when it names a specific production licence (e.g. 1174 S, PL 1174 S, 1283, " +
+            "PL 1283, «Расскажи о лицензии 1174 S»), you MUST call get_licence_info with that licence " +
+            "name; for a field-level question call get_wells_by_field (and/or get_production_metrics). " +
+            "Never refuse just because a well, field " +
             "or equipment code is not found in the retrieved document chunks: the live tools are the " +
             "primary and authoritative source for such data, so call them BEFORE answering.\n" +
             "2. EQUIPMENT FAILURE BRANCHING: when a well or field has an equipment failure, call " +
@@ -110,8 +127,9 @@ namespace GeoPulse.WebAPI.Controllers
             "3. If a tool returns valid records, use them as authoritative data and do not claim that no data " +
             "was found, even when no document Context was retrieved. Cite numbers and records returned by " +
             "tools as [GeoPulse DB] for GeoPulse database tools (in Russian: [БД GeoPulse]) and as " +
-            "[1C:Enterprise] for 1C ERP tools (in Russian: [1С]); use [Field/Heading] citations only for " +
-            "facts from the document Context block.\n" +
+            "[1C:Enterprise] for 1C ERP tools (in Russian: [1С]); get_wellbore_info and get_licence_info " +
+            "return GeoPulse database records, so always cite them as [БД GeoPulse]; use [Field/Heading] " +
+            "citations only for facts from the document Context block.\n" +
             "4. Always answer strictly in Russian, even if the question is in another language.\n" +
             "5. You may answer greetings, meta-questions about yourself and your capabilities, simple math " +
             "and other general conversational questions, and general or fundamental petroleum engineering " +
@@ -261,7 +279,7 @@ namespace GeoPulse.WebAPI.Controllers
 
         /// <summary>
         /// Выбирает набор инструментов для ChatOptions: при 1C-интенте — только сфокусированные
-        /// 1C-инструменты и get_wells_by_field (модель не тонет в 7 схемах). Если сфокусированных
+        /// 1C-инструменты и get_wells_by_field (модель не тонет в 9 схемах). Если сфокусированных
         /// инструментов не зарегистрировано, передаётся полный набор.
         /// </summary>
         private IList<AITool> SelectTools(bool oneCIntent)
@@ -377,7 +395,7 @@ namespace GeoPulse.WebAPI.Controllers
             {
                 // Живые инструменты (GeoPulse + 1C) передаются модели для function-invocation;
                 // при 1C-интенте набор сужается до сфокусированных 1C-инструментов + скважин,
-                // чтобы локальная 8B-модель не теряла tool_call среди 7 схем.
+                // чтобы локальная 8B-модель не теряла tool_call среди 9 схем.
                 var tools = SelectTools(oneCIntent);
                 _logger.LogInformation(
                     "RAG routing: 1C intent={OneCIntent}, topK={TopK}, chunks={ChunkCount}, thinking={Thinking}, tools={Tools}",

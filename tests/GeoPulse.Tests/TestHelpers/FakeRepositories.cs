@@ -161,3 +161,55 @@ internal sealed class FakeSodirWellboreRepository : ISodirWellboreRepository
         return Task.FromResult(result);
     }
 }
+
+/// <summary>In-memory подмена ISodirWellboreReader: карточка ствола по имени (регистр не важен) или коду НПД.</summary>
+internal sealed class FakeSodirWellboreReader : ISodirWellboreReader
+{
+    private readonly IReadOnlyList<WellboreInfo> _wellbores;
+
+    public FakeSodirWellboreReader(IEnumerable<WellboreInfo>? wellbores = null)
+    {
+        _wellbores = wellbores?.ToList() ?? new List<WellboreInfo>();
+    }
+
+    public Task<WellboreInfo?> GetWellboreInfoAsync(
+        string wellboreQuery,
+        CancellationToken cancellationToken = default)
+    {
+        var query = (wellboreQuery ?? string.Empty).Trim();
+        var isCode = int.TryParse(query, out var code);
+        var match = _wellbores.FirstOrDefault(info =>
+            string.Equals(info.WellboreName, query, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(info.WellName, query, StringComparison.OrdinalIgnoreCase) ||
+            (isCode && info.NpdWellBoreCode == code));
+        return Task.FromResult(match);
+    }
+}
+
+/// <summary>In-memory подмена ISodirLicenceReader: карточка лицензии по имени (регистр и префикс PL не важны) или коду НПД.</summary>
+internal sealed class FakeSodirLicenceReader : ISodirLicenceReader
+{
+    private readonly IReadOnlyList<LicenceInfo> _licences;
+
+    public FakeSodirLicenceReader(IEnumerable<LicenceInfo>? licences = null)
+    {
+        _licences = licences?.ToList() ?? new List<LicenceInfo>();
+    }
+
+    public Task<LicenceInfo?> GetLicenceInfoAsync(
+        string licenceQuery,
+        CancellationToken cancellationToken = default)
+    {
+        var query = (licenceQuery ?? string.Empty).Trim();
+        if (query.StartsWith("PL ", StringComparison.OrdinalIgnoreCase))
+        {
+            query = query[3..].Trim();
+        }
+
+        var isCode = int.TryParse(query, out var code);
+        var match = _licences.FirstOrDefault(info =>
+            string.Equals(info.Name, query, StringComparison.OrdinalIgnoreCase) ||
+            (isCode && info.NpdidLicence == code));
+        return Task.FromResult(match);
+    }
+}

@@ -13,11 +13,14 @@ namespace GeoPulse.Mcp.Mcp
     /// </summary>
     public sealed class GeopulseToolSet
     {
-        /// <summary>Число регистрируемых инструментов (GeoPulse x3 + 1C чтение x2 + 1C черновики x2).</summary>
-        public const int ToolCount = 7;
+        /// <summary>
+        /// Число регистрируемых инструментов (GeoPulse чтение x5: месторождение, добыча, прогноз,
+        /// ствол, лицензия + 1C чтение x2 + 1C черновики x2).
+        /// </summary>
+        public const int ToolCount = 9;
 
-        /// <summary>Число read-only инструментов (первые пять; create-инструменты не read-only).</summary>
-        private const int ReadOnlyToolCount = 5;
+        /// <summary>Число read-only инструментов (первые семь; create-инструменты не read-only).</summary>
+        private const int ReadOnlyToolCount = 7;
 
         /// <summary>Имена инструментов (совпадают с MCP tool name).</summary>
         public static readonly IReadOnlyList<string> ToolNames =
@@ -27,6 +30,8 @@ namespace GeoPulse.Mcp.Mcp
             "get_production_forecast",
             "get_1c_warehouse_stock",
             "get_1c_maintenance_orders",
+            "get_wellbore_info",
+            "get_licence_info",
             "create_1c_issue_request",
             "create_1c_purchase_request"
         ];
@@ -36,6 +41,7 @@ namespace GeoPulse.Mcp.Mcp
             GeopulseWellTools wells,
             GeopulseProductionTools production,
             GeopulseForecastTools forecast,
+            GeopulseObjectTools objects,
             OneCTools oneC)
         {
             Functions = new[]
@@ -50,13 +56,17 @@ namespace GeoPulse.Mcp.Mcp
                     "Warehouse stock (submersible pumps/ESP, tubing, valves) from 1C:Enterprise."),
                 CreateFunction(oneC, nameof(OneCTools.Get1CMaintenanceOrdersAsync), ToolNames[4],
                     "Well workover and equipment procurement requests from 1C:Enterprise."),
-                CreateFunction(oneC, nameof(OneCTools.Create1CIssueRequestAsync), ToolNames[5],
+                CreateFunction(objects, nameof(GeopulseObjectTools.GetWellboreInfoAsync), ToolNames[5],
+                    "Detailed SODIR wellbore card: field, licence, operator, status, depths and formation tops."),
+                CreateFunction(objects, nameof(GeopulseObjectTools.GetLicenceInfoAsync), ToolNames[6],
+                    "Detailed SODIR production licence card: status, dates, operator and linked fields/wellbores."),
+                CreateFunction(oneC, nameof(OneCTools.Create1CIssueRequestAsync), ToolNames[7],
                     "Create an unposted warehouse issue draft (OrderType=issue) in 1C when stock is available."),
-                CreateFunction(oneC, nameof(OneCTools.Create1CPurchaseRequestAsync), ToolNames[6],
+                CreateFunction(oneC, nameof(OneCTools.Create1CPurchaseRequestAsync), ToolNames[8],
                     "Create an unposted procurement request draft (OrderType=procurement) in 1C when stock is 0.")
             };
 
-            // Первые пять инструментов — read-only (чтение), два create-инструмента — запись
+            // Первые семь инструментов — read-only (чтение), два create-инструмента — запись
             // (создают непроведённые черновики заявок в 1C), поэтому ReadOnly = false.
             Tools = Functions
                 .Select((function, index) => McpServerTool.Create(

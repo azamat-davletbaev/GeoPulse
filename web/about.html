@@ -129,13 +129,23 @@
       <h2>MCP-сервер и 1С:Предприятие</h2>
       <p>
         AI-ассистенту и внешним MCP-клиентам (Claude Desktop, Cursor, Cline) доступен
-        встроенный MCP-сервер <code>/mcp</code> (Streamable HTTP/SSE) с семью
-        инструментами: пятью read-only (<code>get_wells_by_field</code>,
+        встроенный MCP-сервер <code>/mcp</code> (Streamable HTTP/SSE) с девятью
+        инструментами: семью read-only (<code>get_wells_by_field</code>,
+        <code>get_wellbore_info</code>, <code>get_licence_info</code>,
         <code>get_production_metrics</code>, <code>get_production_forecast</code>,
         <code>get_1c_warehouse_stock</code>, <code>get_1c_maintenance_orders</code>)
         и двумя создающими непроведённые черновики заявок
         (<code>create_1c_issue_request</code> — выдача со склада при остатке &gt; 0,
         <code>create_1c_purchase_request</code> — закупка при остатке 0).
+      </p>
+      <p>
+        Карточки объектов карты отдают данные из PostgreSQL: <code>get_wellbore_info</code>
+        по имени ствола (<code>25/11-8</code>, <code>17/4-1</code>, <code>15/9-F-12</code>)
+        или коду НПД возвращает месторождение, лицензию, оператора, статус, глубины MD/TVD,
+        буровую установку, даты и до 15 литостратиграфических горизонтов, а
+        <code>get_licence_info</code> по имени лицензии (<code>1174 S</code>,
+        <code>PL 1174 S</code>, <code>1283</code>) или коду НПД — статус, даты, площади,
+        фазу, оператора и связанные месторождения, открытия и стволы.
       </p>
       <p>
         Интеграция с 1С:Предприятие работает в двух режимах: собственный HTTP-сервис
@@ -173,8 +183,8 @@
             1024 измерения);</li>
         <li>Microsoft.Extensions.AI — эмбеддинги bge-m3 и LLM (локально Ollama qwen3:8b,
             в продакшене DeepSeek);</li>
-        <li>MCP + 1С:Предприятие — встроенный MCP-сервер /mcp и 7 инструментов
-            (5 read-only + 2 черновика заявок), двухрежимный клиент 1С (/hs/ или OData)
+        <li>MCP + 1С:Предприятие — встроенный MCP-сервер /mcp и 9 инструментов
+            (7 read-only + 2 черновика заявок), двухрежимный клиент 1С (/hs/ или OData)
             и встроенный MockOneCClient;</li>
         <li>CatBoost + ONNX Runtime — ML-модель в гибридном прогнозе добычи и обводнённости;</li>
         <li>ClosedXML — генерация отчётов Excel;</li>

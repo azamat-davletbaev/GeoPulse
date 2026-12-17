@@ -55,4 +55,60 @@ namespace GeoPulse.Mcp.Ports
         double GasBillSm3,
         double WaterMillSm3,
         double OeMillSm3);
+
+    /// <summary>Литостратиграфический горизонт (кровля/подошва, м), вскрытый стволом.</summary>
+    public sealed record WellboreFormationTop(
+        string Name,
+        string? Level,
+        string? ParentName,
+        double TopDepth,
+        double BottomDepth);
+
+    /// <summary>
+    /// Подробная карточка ствола SODIR (<c>sodir_wellbores</c>) с горизонтами
+    /// (<c>sodir_wellbore_formation_tops</c>, до 15 по возрастанию <c>TopDepth</c>).
+    /// </summary>
+    public sealed record WellboreInfo(
+        int NpdWellBoreCode,
+        string WellboreName,
+        string WellName,
+        string? Field,
+        string? Discovery,
+        string? ProductionLicence,
+        string Operator,
+        string? Status,
+        string? Purpose,
+        string? Content,
+        string? WellType,
+        string Category,
+        double? WaterDepth,
+        double? TotalDepthMd,
+        double? FinalVerticalDepthTvd,
+        string? DrillingFacility,
+        DateOnly? EntryDate,
+        DateOnly? CompletionDate,
+        IReadOnlyList<WellboreFormationTop> FormationTops);
+
+    /// <summary>
+    /// Подробная карточка лицензии SODIR (<c>sodir_licences</c>) со связанными стволами
+    /// (<c>sodir_wellbores</c> по <c>ProductionLicence</c>): оператор, месторождения, открытия.
+    /// </summary>
+    public sealed record LicenceInfo(
+        int NpdidLicence,
+        string Name,
+        string? LicensingActivityName,
+        string? MainArea,
+        string? Status,
+        string? Stratigraphical,
+        DateOnly? DateGranted,
+        DateOnly? DateValidTo,
+        double? OriginalArea,
+        double? CurrentArea,
+        string? PhaseCurrent,
+        string? PartitionFrom,
+        string? Operator,
+        int WellboreCount,
+        IReadOnlyList<string> Fields,
+        IReadOnlyList<string> Discoveries,
+        IReadOnlyList<string> SampleWellbores);
 }

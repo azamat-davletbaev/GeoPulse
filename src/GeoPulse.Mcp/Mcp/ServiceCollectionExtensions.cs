@@ -44,6 +44,7 @@ namespace GeoPulse.Mcp
             services.AddSingleton<GeopulseWellTools>();
             services.AddSingleton<GeopulseProductionTools>();
             services.AddSingleton<GeopulseForecastTools>();
+            services.AddSingleton<GeopulseObjectTools>();
             services.AddSingleton<OneCTools>();
             services.AddSingleton<GeopulseToolSet>();
 
