@@ -21,7 +21,7 @@
 | --- | --- | --- | --- |
 | .NET SDK | `10.0.x` (все проекты — `net10.0`) | сборка, тесты, запуск сервисов вне контейнеров | `pipeline.yml` (`dotnet-version: '10.0.x'`), `TargetFramework` в каждом csproj |
 | Docker Engine / Docker Desktop + `docker compose` | актуальная; в CI — предустановленный Docker на `ubuntu-24.04` | инфраструктура (Postgres, Kafka, ClickHouse) и Testcontainers | `docker-compose*.yml`, `pipeline.yml`, `tests/GeoPulse.Tests/*.csproj` |
-| Node.js | `20` | проверка фронтенда (`tests/frontend/webapp-check.js`); локально можно не ставить — скрипт гоняет Node в контейнере | `pipeline.yml` (`node-version: '20'`), `tests/frontend/run-webapp-check.ps1` (`node:20-alpine`) |
+| Node.js | `24` | проверка фронтенда (`tests/frontend/webapp-check.js`); локально можно не ставить — скрипт гоняет Node в контейнере | `pipeline.yml` (`node-version: '24'`), `tests/frontend/run-webapp-check.ps1` (`node:20-alpine`) |
 | `dotnet-ef` | `10.0.14` | миграции EF Core вручную | `.config/dotnet-tools.json` |
 
 Версии NuGet-пакетов (из csproj): `Microsoft.EntityFrameworkCore.Relational` 10.0.14, `Npgsql.EntityFrameworkCore.PostgreSQL` 10.0.3, `Confluent.Kafka` 2.16.0, `ClickHouse.Client` 7.14.0, `ClosedXML` 0.105.1, `Swashbuckle.AspNetCore` 10.3.1, `ExcelDataReader` + `ExcelDataReader.DataSet` 3.9.0, `Microsoft.Extensions.Hosting` 10.0.14; тесты — `xunit` 2.9.3, `xunit.runner.visualstudio` 3.0.2, `Microsoft.NET.Test.Sdk` 17.12.0, `Microsoft.AspNetCore.TestHost` 10.0.14, `Testcontainers` + `.PostgreSql` + `.Kafka` + `.ClickHouse` 4.16.0.
@@ -211,6 +211,29 @@ dotnet test tests/GeoPulse.Tests/GeoPulse.Tests.csproj -c Release --no-build --f
 dotnet test tests/GeoPulse.Tests/GeoPulse.Tests.csproj -c Release --no-build --filter "FullyQualifiedName~GeoPulse.Tests.Contract"
 dotnet test tests/GeoPulse.Tests/GeoPulse.Tests.csproj -c Release --no-build --filter "FullyQualifiedName~GeoPulse.Tests.Integration"
 ```
+
+### Бенчмарк RagEval (RAG & MCP, по требованию)
+
+Бенчмарк `RagEval` (`tests/GeoPulse.Tests/RagEval/`) прогоняет 25 golden-кейсов по пяти категориям — `Volve`, `Sodir`, `GeoPulseDbMcp`, `OneCMcp`, `Guardrail` — через `POST /api/documents/ask`, считает детерминированные метрики (Context Recall@5, Citation/Guardrail Accuracy, латентность) и оценки LLM-судьи (Faithfulness, Answer Relevance), а затем пишет отчёт в `docs/rag-eval-report.md`. Он помечен `[Trait("Category", "RagEval")]` и исключён из CI (`--filter "Category!=RagEval"`), поэтому запускается вручную при поднятом WebAPI:
+
+```bash
+# WebAPI уже запущен (например, http://localhost:5146) и доступна модель-судья (Ollama qwen3:8b)
+dotnet test tests/GeoPulse.Tests --filter "Category=RagEval"
+```
+
+Переменные окружения (все опциональны):
+
+| Переменная | По умолчанию | Назначение |
+| --- | --- | --- |
+| `RAGEVAL_BASE_URL` | `http://localhost:5146` | адрес проверяемого WebAPI; если недоступен, тест чисто пропускается |
+| `RAGEVAL_JUDGE_ENDPOINT` | `http://localhost:11434/v1` | OpenAI-совместимый эндпоинт LLM-судьи |
+| `RAGEVAL_JUDGE_API_KEY` | пусто | ключ судьи (для Ollama не нужен) |
+| `RAGEVAL_JUDGE_MODEL` | `qwen3:8b` | модель-судья |
+| `RAGEVAL_ROTATE_IP` | `true` | ротация `X-Forwarded-For`, чтобы 25 запросов не упирались в лимитер 15 req/min на IP |
+| `RAGEVAL_PACE_MS` | `0` | пауза между запросами (мс) как альтернатива ротации IP |
+| `RAGEVAL_TIMEOUT_SEC` | `120` | таймаут одного запроса |
+
+Быстрые unit-тесты датасета, парсера JSON-вердикта и форматтера отчёта (`RagEvalDatasetTests`) не имеют трейта `RagEval` и выполняются в обычном прогоне CI.
 
 Проверка фронтенда (не xUnit-тест; стенд подменяет Leaflet, DOM и `fetch`):
 

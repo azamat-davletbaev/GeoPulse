@@ -1,6 +1,6 @@
 # Деплой GeoPulse на VPS
 
-Развёртывание стека на сервере (Ubuntu 24.04, 1 vCPU / 2 ГБ RAM / 32 ГБ диск).
+Развёртывание стека на сервере (Ubuntu 24.04, 1 vCPU / 3 ГБ RAM / 32 ГБ диск).
 Сервер **ничего не собирает** — только тянет готовые образы из `ghcr.io`.
 
 Архитектура деплоя:
@@ -285,22 +285,23 @@ docker compose -f docker-compose.prod.yml up -d
 
 ---
 
-## 6. Память (сервер 2 ГБ RAM)
+## 6. Память (сервер 3 ГБ RAM)
 
 Лимиты в `docker-compose.prod.yml` — это верхние границы (потолки), а не резервирование:
-Postgres `256m`, Kafka heap `-Xmx384m` (контейнер `768m`), ClickHouse `1280m` (изнутри — `max_server_memory_usage` 1 ГиБ),
-каждый .NET-сервис `256m` (`consumer`, `chingest`, `webapi`), Caddy `64m`. При нехватке памяти OOM-killer убьёт контейнер,
+Postgres `256m`, Kafka heap `-Xmx384m` (контейнер `768m`), ClickHouse `1536m` (изнутри — `max_server_memory_usage` 1.4 ГиБ),
+Qdrant `450m`, `embeddings` `550m` (self-hosted CPU-эмбеддер `bge-m3`), `.NET`-сервисы `consumer`/`chingest` по `256m` и `webapi` `384m`
+(в процессе WebAPI — ONNX Runtime реранкер), Caddy `64m`. При нехватке памяти OOM-killer убьёт контейнер,
 `restart: unless-stopped` его поднимет. Если OOM повторяется — уменьшите лимиты
 ClickHouse/Kafka или число одновременных .NET-сервисов в пике.
-Полная таблица по всем 11 сервисам — раздел 7.1.
+Полная таблица по всем 13 сервисам — раздел 7.1.
 
-Дополнительно ClickHouse ограничен **изнутри** ≈ 600 МиБ
+Дополнительно ClickHouse ограничен **изнутри** 1.4 ГиБ
 (`max_server_memory_usage` в `observability/clickhouse/max_server_memory_usage.xml`):
 при превышении сервер отказывает тяжёлым запросом (`Code: 241`), а не падает от OOM-killer.
 
 Профиль наблюдаемости (раздел 7) добавляет ещё `256m` (Prometheus), `192m` (Grafana),
 `64m` (node-exporter) и `256m` (Jaeger) — итого до `768 МБ` сверх основного стека,
-поэтому на 2 ГБ его включают по требованию, а не постоянно (Jaeger к тому же можно
+поэтому на 3 ГБ его включают по требованию, а не постоянно (Jaeger к тому же можно
 поднимать отдельно, только на время разбора трейсов).
 
 ---
@@ -309,7 +310,7 @@ ClickHouse/Kafka или число одновременных .NET-сервис�
 
 Prometheus + Grafana + node-exporter (+ Jaeger для трейсинга) объявлены в `docker-compose.prod.yml` с
 profiles: `observability`, поэтому **обычный `docker compose up -d` их не
-поднимает**, а `deploy.sh` про них не знает (его `CORE_CONTAINERS` — ровно 7
+поднимает**, а `deploy.sh` про них не знает (его `CORE_CONTAINERS` — ровно 9
 сервисов основного состава).
 
 ```bash
@@ -377,32 +378,35 @@ curl -fsS http://127.0.0.1:9100/metrics | head -5
 free -m
 ```
 
-Нормой на 2 ГБ RAM считается: `used` до ~1.5–1.6 ГБ, `available` ≥ 350–450 МБ,
+Нормой на 3 ГБ RAM считается: `used` до ~1.7 ГБ, `available` ≥ 1 ГБ,
 `swap used` — 0 (swap задействуется только в пике; устойчивый рост swap означает,
 что лимиты надо уменьшать).
 
 ### 7.1. Лимиты сервисов приложения (полный бюджет памяти стенда)
 
-Обязательный `mem_limit` есть у **всех** контейнеров (сервер 2 ГБ RAM + 2 ГБ swap).
+Обязательный `mem_limit` есть у **всех** контейнеров (сервер 3 ГБ RAM + 2 ГБ swap).
 Значения — потолки cgroup, а не резервирование: фактическое потребление ниже.
 
 | # | Сервис | Контейнер | `mem_limit` | Профиль | Почему столько |
 |---|---|---|---|---|---|
 | 1 | `postgres` | `geopulse-postgres` | `256m` | основной | БД небольшая: ~15 тыс. строк добычи + справочники |
 | 2 | `kafka` | `geopulse-kafka` | `768m` | основной | heap JVM `-Xmx384m` + оверхед брокера/контроллера |
-| 3 | `clickhouse` | `geopulse-clickhouse` | `1280m` | основной | изнутри ограничен 1 ГиБ (`max_server_memory_usage`) |
-| 4 | `consumer` | `geopulse-consumer` | `256m` | основной | .NET: запас под GC при разборе потока Kafka |
-| 5 | `chingest` | `geopulse-chingest` | `256m` | основной | .NET: всплески аллокаций при пакетной записи в ClickHouse |
-| 6 | `webapi` | `geopulse-webapi` | `256m` | основной | .NET: GC/JIT под нагрузкой, отчёты xlsx/csv собираются в памяти |
-| 7 | `caddy` | `geopulse-caddy` | `64m` | основной | только TLS-сертификаты, буферы прокси и журнал запросов |
-| 8 | `prometheus` | `geopulse-prometheus` | `256m` | `observability` | TSDB на 7 дней ретеншна, ~10 таргетов |
-| 9 | `grafana` | `geopulse-grafana` | `192m` | `observability` | UI + provisioning, дашборды без тяжёлых плагинов |
-| 10 | `node-exporter` | `geopulse-node-exporter` | `64m` | `observability` | экспортёр почти не потребляет память |
-| 11 | `jaeger` | `geopulse-jaeger` | `256m` | `observability` | all-in-one с in-memory хранилищем трейсов; UI на loopback |
+| 3 | `clickhouse` | `geopulse-clickhouse` | `1536m` | основной | изнутри ограничен 1.4 ГиБ (`max_server_memory_usage`) |
+| 4 | `qdrant` | `geopulse-qdrant` | `450m` | основной | векторное хранилище RAG (коллекция `geopulse_docs`) |
+| 5 | `embeddings` | `geopulse-embeddings` | `550m` | основной | CPU-эмбеддер `bge-m3-Q4_K_M.gguf` (~420 МиБ) + оверхед llama.cpp |
+| 6 | `consumer` | `geopulse-consumer` | `256m` | основной | .NET: запас под GC при разборе потока Kafka |
+| 7 | `chingest` | `geopulse-chingest` | `256m` | основной | .NET: всплески аллокаций при пакетной записи в ClickHouse |
+| 8 | `webapi` | `geopulse-webapi` | `384m` | основной | .NET + ONNX Runtime cross-encoder реранкер в процессе; отчёты xlsx/csv в памяти |
+| 9 | `caddy` | `geopulse-caddy` | `64m` | основной | только TLS-сертификаты, буферы прокси и журнал запросов |
+| 10 | `prometheus` | `geopulse-prometheus` | `256m` | `observability` | TSDB на 7 дней ретеншна, ~10 таргетов |
+| 11 | `grafana` | `geopulse-grafana` | `192m` | `observability` | UI + provisioning, дашборды без тяжёлых плагинов |
+| 12 | `node-exporter` | `geopulse-node-exporter` | `64m` | `observability` | экспортёр почти не потребляет память |
+| 13 | `jaeger` | `geopulse-jaeger` | `256m` | `observability` | all-in-one с in-memory хранилищем трейсов; UI на loopback |
 
-**Итог:** основной стек — `2624m` (~2.56 ГБ) лимитов; с профилем
-`observability` — `3392m` (~3.31 ГБ). Сумма потолков выше объёма RAM намеренно:
-контейнеры не выбирают лимит целиком, а сумма даёт запас на пики без OOM.
+**Итог:** сумма потолков cgroup основного стека (9 сервисов) — `4520m` (~4.41 ГиБ); с профилем
+`observability` — `5288m` (~5.16 ГиБ). `mem_limit` — предохранительные потолки, а не
+резервирование: фактический RSS стека ~1.7 ГБ, поэтому сумма лимитов намеренно выше объёма
+RAM (3 ГБ) — контейнеры не выбирают лимит целиком, а сумма даёт запас на пики без OOM.
 
 Проверка лимитов на сервере:
 

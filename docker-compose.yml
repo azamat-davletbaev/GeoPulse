@@ -399,7 +399,7 @@ services:
   # Сервисы приложения шлют спаны по OTLP gRPC на http://jaeger:4317 (внутри compose-сети,
   # порт наружу не публикуется). OTLP-приёмник в образе 1.62 включён по умолчанию.
   jaeger:
-    image: jaegertracing/all-in-one:1.62
+    image: jaegertracing/all-in-one:1.62.0
     container_name: geopulse-jaeger
     profiles: ["observability"]
     restart: unless-stopped

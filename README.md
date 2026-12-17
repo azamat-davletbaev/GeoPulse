@@ -16,7 +16,7 @@ GeoPulse — демонстрационная веб-система монито
 - **ClickHouse.Client**, **Confluent.Kafka**, **ExcelDataReader**, **ClosedXML**, **Swashbuckle**, **ModelContextProtocol.AspNetCore** (MCP Streamable HTTP/SSE)
 - **CatBoost** (офлайн-обучение в Python) → **ONNX** + **Microsoft.ML.OnnxRuntime** (инференс в .NET) — гибридный прогноз добычи (Арпс+ВНФ + ML)
 - **Leaflet** + **ECharts** — карта и графики (локальные vendor-файлы, без CDN)
-- **Qdrant** + **Microsoft.Extensions.AI** — векторный поиск и RAG по описаниям месторождений SODIR; локально Ollama (`qwen3:8b`, `bge-m3`, профиль `local-ai`, ROCm), в проде DeepSeek + self-hosted CPU-эмбеддер `embeddings` (`llama.cpp server`, `bge-m3-Q4_K_M.gguf`, 1024d, OpenAI-совместимый `/v1/embeddings`)
+- **Qdrant** + **Microsoft.Extensions.AI** — векторный поиск и RAG по описаниям месторождений SODIR; локально Ollama (`qwen3:8b`, `bge-m3`, профиль `local-ai`, ROCm), в проде DeepSeek + self-hosted CPU-эмбеддер `embeddings` (`llama.cpp server`, `bge-m3-Q4_K_M.gguf`, 1024d, OpenAI-совместимый `/v1/embeddings`); Advanced RAG — условное переписывание follow-up запроса (LLM) и ONNX Cross-Encoder реранкер `ms-marco-MiniLM-L-6-v2` (INT8, in-process в WebAPI)
 - **MCP + 1C:Enterprise** — `GeoPulse.Mcp` (9 инструментов: 7 read-only + 2 черновика заявок) и двухрежимный клиент 1C (HTTP-сервис `/hs/` или OData `GET`, allow-list, `$top ≤ 20`, таймаут 5 с) со встроенным `MockOneCClient`
 - **Observability** — Prometheus + Grafana (профиль `observability`): латентность RAG, токены LLM, вызовы MCP-инструментов; распределённая трассировка OpenTelemetry (OTLP → Jaeger, `jaeger` в профиле `observability`)
 - **Docker Compose**, **Caddy 2.8** (авто-HTTPS), **GitHub Actions** (CI/CD, образы в ghcr.io)
@@ -87,6 +87,16 @@ dotnet run --project src/GeoPulse.Ingestion.Service -- --source all    # оба 
 | [docs/runbook.md](docs/runbook.md) | эксплуатация: команды на сервере, деплой, откат, диагностика, бэкапы |
 | [docs/features.md](docs/features.md) | функции веб-интерфейса, все API-эндпоинты, расчёт метрик |
 | [DEPLOY.md](DEPLOY.md) | подготовка VPS и первый деплой (ручные шаги) |
+
+## RagEval (бенчмарк RAG & MCP)
+
+Лёгкий pure-C# бенчмарк `RagEval` (`tests/GeoPulse.Tests/RagEval/`) оценивает RAG/MCP-ассистента на 25 golden-кейсах (`Volve`, `Sodir`, `GeoPulseDbMcp`, `OneCMcp`, `Guardrail`): детерминированные Context Recall@5, Citation/Guardrail Accuracy и латентность плюс оценки LLM-судьи (Faithfulness, Answer Relevance), с отчётом в [`docs/rag-eval-report.md`](docs/rag-eval-report.md). В CI не входит (`--filter "Category!=RagEval"`) и запускается по требованию при поднятом WebAPI и доступной модели-судье (по умолчанию Ollama `qwen3:8b`):
+
+```bash
+dotnet test tests/GeoPulse.Tests --filter "Category=RagEval"
+```
+
+Адрес API, модель-судья и прочие параметры задаются переменными `RAGEVAL_BASE_URL`, `RAGEVAL_JUDGE_ENDPOINT`, `RAGEVAL_JUDGE_API_KEY`, `RAGEVAL_JUDGE_MODEL` — подробности в [docs/development.md](docs/development.md).
 
 ## Данные и лицензия
 

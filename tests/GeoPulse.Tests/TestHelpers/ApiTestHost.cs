@@ -14,6 +14,9 @@ internal static class ApiTestHost
         builder.Services.AddControllers()
             .AddApplicationPart(typeof(AnalyticsController).Assembly);
         builder.Services.AddProblemDetails();
+        // Та же политика rate limiting, что и в продовом Program.cs (DocumentsController):
+        // нужна, чтобы POST /api/documents/ask проходил реальный конвейер ограничения частоты.
+        builder.Services.AddRateLimiter(DocumentsController.ConfigureRateLimiter);
         // Настройки чат-модели по умолчанию: контроллеры, которым нужен AiChatOptions
         // (DocumentsController), конструируются без конфигурации в in-memory тестах.
         builder.Services.AddSingleton(new AiChatOptions());
@@ -26,6 +29,9 @@ internal static class ApiTestHost
         configureServices(builder.Services);
 
         var app = builder.Build();
+        // UseRouting явный, чтобы UseRateLimiter видел метаданные [EnableRateLimiting] эндпоинта.
+        app.UseRouting();
+        app.UseRateLimiter();
         app.MapControllers();
         await app.StartAsync();
 

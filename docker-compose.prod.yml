@@ -6,7 +6,7 @@
 #
 # Метрики (prometheus, grafana, node-exporter) — профиль "observability":
 # обычный `docker compose up -d` их НЕ поднимает, и deploy.sh про них не знает
-# (он проверяет фиксированный список CORE_CONTAINERS из 8 сервисов).
+# (он проверяет фиксированный список CORE_CONTAINERS из 9 сервисов).
 # Запуск/остановка по требованию:
 #   docker compose -f docker-compose.prod.yml --profile observability up -d
 #   docker compose -f docker-compose.prod.yml stop prometheus grafana node-exporter
@@ -61,7 +61,7 @@ services:
       # значение для production-daily (совпадает с README).
       KAFKA_NUM_PARTITIONS: 3
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
-      # Ограничение heap JVM (сервер 2 ГБ RAM).
+      # Ограничение heap JVM (сервер 3 ГБ RAM).
       KAFKA_HEAP_OPTS: "-Xmx384m"
     mem_limit: 768m
     healthcheck:
@@ -188,7 +188,7 @@ services:
       # Пока контейнер jaeger не запущен, экспортёр молча теряет батчи — сервис не падает.
       OpenTelemetry__OtlpEndpoint: http://jaeger:4317
     # 256m — общий бюджет .NET-сервисов: рабочий набор маленький, лимит держим
-    # как запас под GC при пиковой нагрузке (сервер 2 ГБ RAM).
+    # как запас под GC при пиковой нагрузке (сервер 3 ГБ RAM).
     mem_limit: 256m
     depends_on:
       kafka:
@@ -458,7 +458,7 @@ services:
   # OpenTelemetry__OtlpEndpoint; пока Jaeger остановлен, экспортёр молча теряет батчи).
   # OTLP-приёмник в образе 1.62 включён по умолчанию.
   jaeger:
-    image: jaegertracing/all-in-one:1.62
+    image: jaegertracing/all-in-one:1.62.0
     container_name: geopulse-jaeger
     profiles: ["observability"]
     restart: unless-stopped

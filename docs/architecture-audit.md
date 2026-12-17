@@ -172,12 +172,17 @@ DDL создаётся `ClickHouseSchema.EnsureAsync` из кода (отдел�
 
 | Сервис | Лимит |
 |---|---|
+| postgres | 256m |
 | kafka | 768m (`KAFKA_HEAP_OPTS=-Xmx384m`) |
 | clickhouse | 1536m (внутренний `max_server_memory_usage` = 1.4 ГиБ, `observability/clickhouse/*.xml`) |
-| consumer / chingest / webapi | 256m каждый |
 | qdrant | 450m |
+| embeddings | 550m (`bge-m3-Q4_K_M.gguf`, CPU-эмбеддер) |
+| consumer / chingest | 256m каждый |
+| webapi | 384m (в т.ч. ONNX Runtime cross-encoder реранкер) |
 | caddy | 64m |
-| prometheus / grafana / node-exporter | 256m / 192m / 64m |
+| prometheus / grafana / node-exporter / jaeger | 256m / 192m / 64m / 256m |
+
+Сумма потолков cgroup: основной стек — `4520m` (~4.41 ГиБ), с профилем `observability` — `5288m` (~5.16 ГиБ). `mem_limit` — предохранительные потолки, а не резервирование: фактический RSS стека ~1.7 ГБ, поэтому сумма лимитов намеренно выше объёма 3 ГБ RAM.
 
 Дополнительно память ClickHouse срезают: `SETTINGS max_threads=2, max_bytes_before_external_group_by=150000000` (в SQL WebAPI), профиль `users.d/query_limits.xml` (внешняя агрегация от 192 МиБ), `CachedMonthlyProductionReader` (кэш 30 с + SemaphoreSlim(2) + защита от stampede), фронтенд `concurrency=2`.
 
@@ -195,7 +200,7 @@ DDL создаётся `ClickHouseSchema.EnsureAsync` из кода (отдел�
 **Наблюдаемость и эксплуатация.**
 4. **`/health` проверяет только PostgreSQL.** ClickHouse/Kafka/Qdrant не прозваниваются — при падении ClickHouse `/health` вернёт 200, а `/api/Analytics/*` — 500 (задокументировано как открытый вопрос в `features.md`).
 5. **DLQ без ретраев и алертов.** Нет автоматического реплея/переупаковки и мониторинга размера DLQ; в проде нет `kafka-ui` (только локально) — разбор DLQ вручную через `kafka-console-consumer`.
-6. **Расхождения в комментариях по RAM** (2 ГБ у kafka vs 3 ГБ у clickhouse) и **число партиций** (1 локально vs 3 в проде) — помечено в `architecture.md` как «[УТОЧНИТЬ]».
+6. **Число партиций** (1 локально vs 3 в проде) — помечено в `architecture.md` как «[УТОЧНИТЬ]»; объём RAM унифицирован на 3 ГБ во всех документах и комментариях.
 
 **Качество/консистентность.**
 7. **`null→0` в ClickHouse** — семантика «нет данных» теряется (осознанно, ADR/features), но `days_count = count()` строк, а не дней с добычей.

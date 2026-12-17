@@ -31,6 +31,11 @@
 	@metrics path /metrics
 	respond @metrics 404
 
+	# /mcp (MCP Streamable HTTP/SSE сервер WebAPI) наружу не отдаём: инструменты,
+	# включая черновики заявок 1C, доступны только внутри compose-сети.
+	@mcp path /mcp /mcp/*
+	respond @mcp 404
+
 	reverse_proxy webapi:5146 {
 		lb_try_duration 15s
 		lb_try_interval 250ms
@@ -56,6 +61,10 @@ http://{$FALLBACK_IP} {
 	# То же ограничение для резервного входа по IP: /metrics остаётся внутренним.
 	@metrics path /metrics
 	respond @metrics 404
+
+	# То же ограничение для резервного входа по IP: /mcp остаётся внутренним.
+	@mcp path /mcp /mcp/*
+	respond @mcp 404
 
 	reverse_proxy webapi:5146 {
 		lb_try_duration 15s

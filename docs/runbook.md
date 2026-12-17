@@ -358,13 +358,14 @@ sudo du -sh /var/lib/docker/containers/*/*-json.log | sort -h | tail -5
 | `kafka` | `768m` | JVM heap ограничен отдельно: `KAFKA_HEAP_OPTS=-Xmx384m` | то же: `OOMKilled`, затем перезапуск |
 | `clickhouse` | `1536m` | плюс `ulimits.nofile` 262144; изнутри ограничен `max_server_memory_usage` 1.4 ГиБ (потолок cgroup выше внутреннего лимита — запас на page cache) | то же: `OOMKilled`, затем перезапуск |
 | `qdrant` | `450m` | векторное хранилище RAG: коллекция `geopulse_docs` (1024 измерения, Cosine) | то же: `OOMKilled`, затем перезапуск |
+| `embeddings` | `550m` | self-hosted CPU-эмбеддер `bge-m3-Q4_K_M.gguf` (~420 МиБ) + оверхед llama.cpp | то же: `OOMKilled`, затем перезапуск |
 | `consumer` | `256m` | .NET-сервис, читает Kafka и пишет в PostgreSQL | то же: `OOMKilled`, затем перезапуск |
 | `chingest` | `256m` | .NET-сервис, пишет в ClickHouse и Qdrant | то же: `OOMKilled`, затем перезапуск |
-| `webapi` | `256m` | .NET-сервис, healthcheck `/health` каждые 10 с | то же: `OOMKilled`, затем перезапуск |
+| `webapi` | `384m` | .NET-сервис + ONNX Runtime реранкер, healthcheck `/health` каждые 10 с | то же: `OOMKilled`, затем перезапуск |
 | `caddy` | `64m` | TLS и проксирование на `webapi:5146`; держит сертификаты, буферы и лог | то же: `OOMKilled`, затем перезапуск |
 | `ingestion` | не задан | одноразовый запуск (`profiles: ["init"]`, `--source volve|sodir|all`) | лимита нет — следить через `docker stats` |
 
-Сервисы профиля `observability` (`prometheus` 256m, `grafana` 192m, `node-exporter` 64m) поднимаются отдельно и в бюджет основного стека не входят.
+Сервисы профиля `observability` (`prometheus` 256m, `grafana` 192m, `node-exporter` 64m, `jaeger` 256m) поднимаются отдельно и в бюджет основного стека не входят. Сумма потолков cgroup: основной стек — `4520m` (~4.41 ГиБ), с observability — `5288m` (~5.16 ГиБ); `mem_limit` — предохранительные потолки, фактический RSS стека ~1.7 ГБ.
 
 Проверка, был ли контейнер убит по памяти:
 

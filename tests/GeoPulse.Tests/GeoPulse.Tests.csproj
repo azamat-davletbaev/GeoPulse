@@ -40,4 +40,11 @@
     <ProjectReference Include="..\..\src\GeoPulse.WebAPI\GeoPulse.WebAPI.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Golden-набор бенчмарка RagEval копируется в выходной каталог тестов. -->
+    <Content Include="RagEval\golden_dataset.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
 </Project>

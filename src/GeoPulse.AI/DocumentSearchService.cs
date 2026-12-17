@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using GeoPulse.AI.Telemetry;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Qdrant.Client;
 using Qdrant.Client.Grpc;
 
@@ -30,6 +32,7 @@ namespace GeoPulse.AI
         private readonly AiRagOptions _ragOptions;
         private readonly IReranker _reranker;
         private readonly QdrantCollectionInitializer _initializer;
+        private readonly ILogger<DocumentSearchService> _logger;
 
         /// <summary>Конструктор.</summary>
         public DocumentSearchService(
@@ -39,7 +42,8 @@ namespace GeoPulse.AI
             AiSearchOptions searchOptions,
             AiRagOptions ragOptions,
             IReranker reranker,
-            QdrantCollectionInitializer initializer)
+            QdrantCollectionInitializer initializer,
+            ILogger<DocumentSearchService>? logger = null)
         {
             _client = client;
             _embedder = embedder;
@@ -48,6 +52,7 @@ namespace GeoPulse.AI
             _ragOptions = ragOptions;
             _reranker = reranker;
             _initializer = initializer;
+            _logger = logger ?? NullLogger<DocumentSearchService>.Instance;
         }
 
         /// <summary>Ищет ближайшие чанки и опционально фильтрует по имени месторождения/ключевому слову.</summary>
@@ -164,9 +169,13 @@ namespace GeoPulse.AI
                             .ToList();
                     }
                 }
-                catch (Exception)
+                catch (Exception ex)
                 {
                     // Сбой скоринга не должен ломать поиск — остаётся порядок Qdrant.
+                    _logger.LogWarning(
+                        ex,
+                        "ONNX-реранкер завершился ошибкой — возвращён исходный порядок Qdrant (кандидатов: {CandidateCount}).",
+                        candidates.Count);
                     selected = candidates;
                 }
                 finally

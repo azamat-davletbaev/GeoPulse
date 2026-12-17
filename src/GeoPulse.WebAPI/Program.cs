@@ -5,11 +5,13 @@ using GeoPulse.Infrastructure;
 using GeoPulse.Mcp;
 using GeoPulse.Mcp.Ports;
 using GeoPulse.WebAPI.Analytics;
+using GeoPulse.WebAPI.Controllers;
 using GeoPulse.WebAPI.Forecast;
 using GeoPulse.WebAPI.Health;
 using GeoPulse.WebAPI.Mcp;
 using GeoPulse.WebAPI.Observability;
 using GeoPulse.WebAPI.Reports;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.FileProviders;
 using Npgsql;
@@ -29,6 +31,22 @@ AiTelemetry.EnsureInitialized();
 
 builder.Services.AddControllers();
 builder.Services.AddProblemDetails();
+
+// Ограничение частоты запросов к RAG-эндпоинту POST /api/documents/ask: фиксированное
+// окно 15 запросов/мин на клиентский IP (политика конфигурируется в DocumentsController),
+// защищает платный DeepSeek API от внешнего абьюза. Возвращает HTTP 429.
+builder.Services.AddRateLimiter(DocumentsController.ConfigureRateLimiter);
+
+// За Caddy (reverse_proxy) реальный IP клиента приходит в X-Forwarded-For; без этого
+// rate limiter видел бы один IP контейнера Caddy для всех внешних запросов. WebAPI наружу
+// не публикуется (порт смотрит только Caddy), поэтому доверяем заголовку от compose-сети.
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    options.KnownIPNetworks.Clear();
+    options.KnownProxies.Clear();
+});
+
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(options =>
 {
@@ -73,10 +91,14 @@ builder.Services.AddScoped<IDatabaseHealthProbe, DatabaseHealthProbe>();
 // InferenceSession живёт внутри singleton-обёртки OnnxForecastModel; при отсутствии файлов
 // моделей IsAvailable=false и /api/forecast вернёт 503, не роняя приложение.
 // Модели регистрируются как keyed-сервисы ("oil"/"watercut") и инжектятся в ForecastService.
-builder.Services.AddKeyedSingleton<IForecastModel>("oil", (_, _) =>
-    new OnnxForecastModel(Path.Combine(AppContext.BaseDirectory, "Models", "oil_forecast.onnx")));
-builder.Services.AddKeyedSingleton<IForecastModel>("watercut", (_, _) =>
-    new OnnxForecastModel(Path.Combine(AppContext.BaseDirectory, "Models", "watercut_forecast.onnx")));
+builder.Services.AddKeyedSingleton<IForecastModel>("oil", (services, _) =>
+    new OnnxForecastModel(
+        Path.Combine(AppContext.BaseDirectory, "Models", "oil_forecast.onnx"),
+        services.GetRequiredService<ILogger<OnnxForecastModel>>()));
+builder.Services.AddKeyedSingleton<IForecastModel>("watercut", (services, _) =>
+    new OnnxForecastModel(
+        Path.Combine(AppContext.BaseDirectory, "Models", "watercut_forecast.onnx"),
+        services.GetRequiredService<ILogger<OnnxForecastModel>>()));
 builder.Services.AddSingleton(ForecastMetricsLoader.Load(
     Path.Combine(AppContext.BaseDirectory, "Models", "forecast_metrics.json")));
 // Scoped, а не singleton: ForecastService зависит от scoped IWellRepository (EF Core DbContext).
@@ -125,6 +147,10 @@ if (!string.IsNullOrWhiteSpace(otlpEndpoint))
 
 var app = builder.Build();
 
+// UseForwardedHeaders первым: за Caddy (reverse_proxy) реальный IP клиента приходит в
+// X-Forwarded-For, и он должен быть восстановлен до rate limiter и метрик.
+app.UseForwardedHeaders();
+
 // Необработанные исключения отдаются клиенту как application/problem+json (RFC 7807).
 // Это самый внешний middleware: он должен стоять выше всего, что может бросить исключение.
 app.UseExceptionHandler();
@@ -139,6 +165,10 @@ app.UseHttpMetrics();
 // ПОСЛЕ сопоставления маршрута. С явным вызовом порядок фиксирован:
 // исключения -> метрики -> маршрутизация -> endpoints.
 app.UseRouting();
+
+// Rate limiting (политика "documents-ask" на POST /api/documents/ask) — после UseRouting,
+// чтобы были доступны метаданные [EnableRateLimiting] эндпоинта.
+app.UseRateLimiter();
 
 // MCP Streamable HTTP endpoint — ЯВНО /mcp (в SDK 2.4.1 дефолтный pattern у MapMcp —
 // пустая строка ""). Мапится до статики/фолбэков, чтобы POST /mcp отвечал JSON-RPC/SSE, а не 404.
