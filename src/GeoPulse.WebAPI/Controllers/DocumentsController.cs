@@ -157,7 +157,9 @@ namespace GeoPulse.WebAPI.Controllers
             "[БД GeoPulse] for GeoPulse database tools; cite the Context block only as [Field/Heading].\n" +
             "5. Never invent numbers, dates, well or equipment names that are not in the Context or " +
             "tool results.\n" +
-            "6. Always answer strictly in Russian.";
+            "6. Always answer strictly in Russian.\n" +
+            "7. Do NOT output any intermediate text (especially in English) before calling a tool; " +
+            "emit the tool call directly and write the final answer strictly in Russian.";
 
         /// <summary>Число чанков Qdrant в обычном режиме RAG.</summary>
         private const int DefaultTopK = 5;

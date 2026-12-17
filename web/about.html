@@ -126,6 +126,39 @@
     </section>
 
     <section class="card">
+      <h2>MCP-сервер и 1С:Предприятие</h2>
+      <p>
+        AI-ассистенту и внешним MCP-клиентам (Claude Desktop, Cursor, Cline) доступен
+        встроенный MCP-сервер <code>/mcp</code> (Streamable HTTP/SSE) с семью
+        инструментами: пятью read-only (<code>get_wells_by_field</code>,
+        <code>get_production_metrics</code>, <code>get_production_forecast</code>,
+        <code>get_1c_warehouse_stock</code>, <code>get_1c_maintenance_orders</code>)
+        и двумя создающими непроведённые черновики заявок
+        (<code>create_1c_issue_request</code> — выдача со склада при остатке &gt; 0,
+        <code>create_1c_purchase_request</code> — закупка при остатке 0).
+      </p>
+      <p>
+        Интеграция с 1С:Предприятие работает в двух режимах: собственный HTTP-сервис
+        (<code>/hs/geopulse/stock</code>, <code>/hs/geopulse/orders</code>) и OData
+        HTTP GET (allow-list сущностей, <code>$top ≤ 20</code>, таймаут 5 с), с
+        разбором как <code>{"value":[...]}</code>, так и корневого массива
+        <code>[...]</code>. Черновики создаются только непроведёнными
+        (<code>Status = "Черновик"</code>, <code>Posted = false</code>) — проведение
+        остаётся за человеком (Human-in-the-Loop). Если <code>ONEC_BASE_URL</code>
+        пуст, включается встроенный <code>MockOneCClient</code> с остатками Volve
+        (<code>ППД-001</code>, <code>ГЛК-001</code>, <code>УЗ-001</code>) и in-memory
+        черновиками.
+      </p>
+      <p>
+        Для запросов про 1С, склад, остатки, заявки и отказ оборудования работает
+        лёгкая маршрутизация по интенту (<code>IsOneCIntent</code>): поиск в Qdrant
+        сужается до 2 коротких чанков, модели передаются только 5 сфокусированных
+        1С-инструментов и скважин, а локальная qwen3:8b отвечает без режима
+        размышлений (&lt;think&gt;) за 3–6 секунд.
+      </p>
+    </section>
+
+    <section class="card">
       <h2>Стек</h2>
       <ul class="stack">
         <li>ASP.NET Core (.NET 10) — REST API и раздача статического фронта;</li>
@@ -140,6 +173,9 @@
             1024 измерения);</li>
         <li>Microsoft.Extensions.AI — эмбеддинги bge-m3 и LLM (локально Ollama qwen3:8b,
             в продакшене DeepSeek);</li>
+        <li>MCP + 1С:Предприятие — встроенный MCP-сервер /mcp и 7 инструментов
+            (5 read-only + 2 черновика заявок), двухрежимный клиент 1С (/hs/ или OData)
+            и встроенный MockOneCClient;</li>
         <li>CatBoost + ONNX Runtime — ML-модель в гибридном прогнозе добычи и обводнённости;</li>
         <li>ClosedXML — генерация отчётов Excel;</li>
         <li>Leaflet и ECharts — карта (GeoJSON-слои из jsonb) и графики (локальные

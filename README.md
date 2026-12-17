@@ -17,7 +17,7 @@ GeoPulse — демонстрационная веб-система монито
 - **CatBoost** (офлайн-обучение в Python) → **ONNX** + **Microsoft.ML.OnnxRuntime** (инференс в .NET) — гибридный прогноз добычи (Арпс+ВНФ + ML)
 - **Leaflet** + **ECharts** — карта и графики (локальные vendor-файлы, без CDN)
 - **Qdrant** + **Microsoft.Extensions.AI** — векторный поиск и RAG по описаниям месторождений SODIR; локально Ollama (`qwen3:8b`, `bge-m3`, профиль `local-ai`, ROCm), в проде DeepSeek + self-hosted CPU-эмбеддер `embeddings` (`llama.cpp server`, `bge-m3-Q4_K_M.gguf`, 1024d, OpenAI-совместимый `/v1/embeddings`)
-- **MCP + 1C:Enterprise** — `GeoPulse.Mcp` (5 read-only инструментов) и OData-клиент 1C (`GET`, allow-list, `$top=20`, таймаут 5 с) со встроенным mock-провайдером
+- **MCP + 1C:Enterprise** — `GeoPulse.Mcp` (7 инструментов: 5 read-only + 2 черновика заявок) и двухрежимный клиент 1C (HTTP-сервис `/hs/` или OData `GET`, allow-list, `$top ≤ 20`, таймаут 5 с) со встроенным `MockOneCClient`
 - **Observability** — Prometheus + Grafana (профиль `observability`): латентность RAG, токены LLM, вызовы MCP-инструментов; распределённая трассировка OpenTelemetry (OTLP → Jaeger, `jaeger` в профиле `observability`)
 - **Docker Compose**, **Caddy 2.8** (авто-HTTPS), **GitHub Actions** (CI/CD, образы в ghcr.io)
 
@@ -29,7 +29,7 @@ GeoPulse — демонстрационная веб-система монито
 - **Гибридный прогноз добычи (промышленный стандарт)**: кривые падения Арпса (DCA) + характеристика вытеснения по ВНФ (метод Назарова–Сипачёва) с расчётом остаточных извлекаемых запасов (ОИЗ) до экономического предела (обводнённость 98% / 5 м³/сут) и Physics-Informed CatBoost → ONNX. Расчёт в среднесуточном дебите работающей скважины (м³/сут), правило остановленного фонда (нулевой базовый прогноз без «воскрешения»), режимы «ретропрогноз» и «от конца истории» (`GET /api/forecast?mode=&cutoffDate=`). Два графика (динамика добычи и полулогарифмическая характеристика вытеснения на всей истории разработки) и карточка промысловых показателей со сравнением точности Арпс+ВНФ и CatBoost; базовые участки тренда — окно аппроксимации Арпса и участок ВНФ — выбираются интерактивными ползунками с пересчётом параметров и ОИЗ на сервере.
 - **REST API**: скважины, карточка скважины, страница суточной добычи с фильтром по датам и пагинацией, траектория в WGS84, аналитика из ClickHouse, Swagger, `/health`.
 - **SODIR + RAG**: загрузка открытых данных SODIR (`data/sodir/`) в отдельный контур Kafka → PostgreSQL/ClickHouse; справочник стволов, помесячная добыча по месторождениям и поиск по описаниям месторождений (`GET /api/documents/search`, `POST /api/documents/ask`).
-- **MCP + 1C:Enterprise**: встроенный MCP-сервер `/mcp` (Streamable HTTP/SSE) с пятью read-only инструментами (`get_wells_by_field`, `get_production_metrics`, `get_production_forecast`, `get_1c_warehouse_stock`, `get_1c_maintenance_orders`); интеграция с 1C:Enterprise по OData HTTP `GET` (allow-list сущностей, `$top=20`, таймаут 5 с) или встроенный `MockOneCClient`, если `OneC:BaseUrl` пуст. Те же инструменты доступны AI-ассистенту через Tool Calling (`POST /api/documents/ask`, не более 3 итераций вызова инструментов) с раздельными ссылками на источники: `[БД GeoPulse]` и `[1С]`.
+- **MCP + 1C:Enterprise**: встроенный MCP-сервер `/mcp` (Streamable HTTP/SSE) с семью инструментами — пятью read-only (`get_wells_by_field`, `get_production_metrics`, `get_production_forecast`, `get_1c_warehouse_stock`, `get_1c_maintenance_orders`) и двумя черновиками заявок (`create_1c_issue_request` — выдача при остатке > 0, `create_1c_purchase_request` — закупка при остатке = 0; `ReadOnly = false`, создаются только непроведённые документы: `Status = "Черновик"`, `Posted = false`, Human-in-the-Loop). Интеграция с 1C:Enterprise двухрежимная: собственный HTTP-сервис (`/hs/geopulse/stock`, `/hs/geopulse/orders`, включая `POST /orders` для черновика) или OData HTTP `GET` (allow-list сущностей, `$top ≤ 20`, таймаут 5 с), с разбором как `{"value":[...]}`, так и корневого массива `[...]`; если `OneC:BaseUrl` пуст — встроенный потокобезопасный `MockOneCClient` с остатками Volve (`ППД-001` 0, `ГЛК-001` 3, `УЗ-001` 2). Те же инструменты доступны AI-ассистенту через Tool Calling (`POST /api/documents/ask`, не более 3 итераций, `IncludeDetailedErrors = true`) с раздельными ссылками на источники `[БД GeoPulse]` и `[1С]`; для запросов про 1С/склад/заявки/отказ оборудования работает маршрутизация `IsOneCIntent` (2 коротких чанка, 5 сфокусированных инструментов, `ReasoningEffort.None` при `AI:Chat:DisableThinking = true`).
 - **Наблюдаемость RAG/MCP**: Prometheus (`GET /metrics`) и Grafana (профиль `observability`, дашборд `GeoPulse AI / RAG / MCP`) — латентность RAG и его шагов, расход токенов LLM, вызовы MCP-инструментов (`geopulse_rag_*`, `geopulse_llm_tokens_total`, `geopulse_mcp_tool_calls_total`).
 - **Событийный импорт**: Excel + текстовые выгрузки WITSML → Kafka → PostgreSQL/ClickHouse, идемпотентная запись, DLQ с причинами отказов.
 - **Эксплуатация**: `docker compose`-стек с healthcheck'ами, деплой по SSH с health-gate и откатом по тегу образа, скрипт бэкапа PostgreSQL.
@@ -51,7 +51,7 @@ ClickHouse gp.production_daily (FINAL) ──▶ WebAPI (помесячная а
 PostgreSQL public.* ──▶ WebAPI ──▶ web/ (Leaflet + ECharts) ──▶ Caddy
 Qdrant geopulse_docs ──▶ WebAPI (RAG: /api/documents/*)
 CHIngest / WebAPI ──▶ embeddings (llama.cpp server, bge-m3-Q4_K_M, 1024d)
-WebAPI (/mcp + Tool Calling) ──▶ GeoPulse.Mcp ──▶ PostgreSQL / ClickHouse / 1C:Enterprise (OData) / Mock
+WebAPI (/mcp + Tool Calling) ──▶ GeoPulse.Mcp ──▶ PostgreSQL / ClickHouse / 1C:Enterprise (/hs/ или OData) / MockOneCClient
 WebAPI /metrics ──▶ Prometheus ──▶ Grafana (RAG / LLM / MCP)
 ```
 
@@ -70,6 +70,7 @@ dotnet run --project src/GeoPulse.Ingestion.Service -- --source all    # оба 
 
 Локальные LLM/эмбеддинги для RAG (Ollama, ROCm) запускаются отдельным профилем:
 `docker compose --profile local-ai up -d ollama` и затем `ollama pull qwen3:8b` / `ollama pull bge-m3`.
+Контейнер `ollama` стартует с `OLLAMA_CONTEXT_LENGTH=16384` (дефолтные 4096 токенов обрезали 5-чанковый RAG-контекст), а локальный `docker-compose.yml` включает `AI:Chat:DisableThinking=true` — для 1C-интента размышления `<think>` отключаются (`ReasoningEffort.None`).
 
 Приложение: <http://localhost:5146/> (Swagger — `/swagger`, Kafka UI — <http://localhost:8080>).
 
@@ -95,4 +96,4 @@ dotnet run --project src/GeoPulse.Ingestion.Service -- --source all    # оба 
 
 Публичный стенд: <https://geopulse-demo.duckdns.org> (домен задаётся в `.env` как `DOMAIN`).
 
-Последняя сверка с кодом: 2026-12-16
+Последняя сверка с кодом: 2026-12-17
