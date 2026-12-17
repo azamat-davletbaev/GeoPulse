@@ -255,6 +255,10 @@ services:
       AI__Embedding__ApiKey: ${AI_EMBEDDING_API_KEY:-local}
       AI__Embedding__Model: ${AI_EMBEDDING_MODEL:-bge-m3}
       AI__Embedding__Dimensions: "1024"
+      # Advanced RAG: условное переписывание запроса (LLM) и ONNX cross-encoder реранкер.
+      AI__Rag__EnableQueryRewrite: "true"
+      AI__Rag__EnableReranker: "true"
+      AI__Rag__RerankerModelPath: models/reranker
       # OTLP-трейсинг (HTTP, PostgreSQL, ClickHouse, RAG/MCP) в Jaeger из профиля observability.
       OpenTelemetry__OtlpEndpoint: http://jaeger:4317
       # 1C:Enterprise OData (read-only). BaseUrl пуст -> встроенный mock/demo-провайдер.
@@ -264,9 +268,13 @@ services:
       OneC__Token: "${ONEC_TOKEN:-}"
       OneC__TimeoutSeconds: "5"
       OneC__Top: "20"
-    # 256m, как у consumer/chingest: запас под GC и JIT в пике — отчёты
-    # (xlsx/csv) и агрегаты по добыче собираются в памяти.
-    mem_limit: 256m
+    # 384m (было 256m): запас под GC/JIT в пике (отчёты xlsx/csv, агрегаты по добыче)
+    # плюс нативный арен ONNX Runtime cross-encoder реранкера (INT8 ms-marco-MiniLM-L-6,
+    # ~23 МБ) в процессе WebAPI — без нового контейнера, в бюджете 3 ГБ RAM.
+    mem_limit: 384m
+    # Веса ONNX-реранкера (scripts/download-reranker.sh) монтируются с хоста только на чтение.
+    volumes:
+      - ./models:/app/models:ro
     depends_on:
       postgres:
         condition: service_healthy

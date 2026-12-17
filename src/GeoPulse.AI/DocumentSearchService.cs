@@ -27,6 +27,8 @@ namespace GeoPulse.AI
         private readonly IEmbeddingGenerator<string, Embedding<float>> _embedder;
         private readonly QdrantOptions _options;
         private readonly AiSearchOptions _searchOptions;
+        private readonly AiRagOptions _ragOptions;
+        private readonly IReranker _reranker;
         private readonly QdrantCollectionInitializer _initializer;
 
         /// <summary>Конструктор.</summary>
@@ -35,12 +37,16 @@ namespace GeoPulse.AI
             IEmbeddingGenerator<string, Embedding<float>> embedder,
             QdrantOptions options,
             AiSearchOptions searchOptions,
+            AiRagOptions ragOptions,
+            IReranker reranker,
             QdrantCollectionInitializer initializer)
         {
             _client = client;
             _embedder = embedder;
             _options = options;
             _searchOptions = searchOptions;
+            _ragOptions = ragOptions;
+            _reranker = reranker;
             _initializer = initializer;
         }
 
@@ -75,16 +81,28 @@ namespace GeoPulse.AI
 
             var vector = embedding[0].Vector.ToArray();
             var threshold = scoreThreshold ?? _searchOptions.ScoreThreshold;
+            var requestedTopK = Math.Max(1, topK);
 
             var filter = QdrantFieldFilter.Create(fieldName);
+
+            // Реранкер: берём расширенный пул кандидатов (CandidateTopK=15) с пониженным порогом
+            // (MinScore=0.25), затем сортируем cross-encoder'ом и оставляем topK. Без модели —
+            // стандартный Qdrant TopK/ScoreThreshold без ошибок.
+            var useReranker = _reranker.IsAvailable;
+            var fetchLimit = useReranker
+                ? Math.Max(requestedTopK, Math.Max(1, _ragOptions.RerankerCandidateTopK))
+                : requestedTopK;
+            var fetchThreshold = useReranker
+                ? Math.Min(threshold, _ragOptions.RerankerMinScore)
+                : threshold;
 
             var qdrantStart = Stopwatch.GetTimestamp();
             var scored = await _client.QueryAsync(
                 _options.Collection,
                 query: vector,
                 filter: filter,
-                limit: (ulong)Math.Max(1, topK),
-                scoreThreshold: threshold,
+                limit: (ulong)fetchLimit,
+                scoreThreshold: fetchThreshold,
                 cancellationToken: cancellationToken);
             AiTelemetry.RecordStep("qdrant", Stopwatch.GetElapsedTime(qdrantStart).TotalSeconds);
 
@@ -93,7 +111,7 @@ namespace GeoPulse.AI
                 AiTelemetry.RecordTopScore(scored.Max(point => point.Score));
             }
 
-            return scored
+            var results = scored
                 .Select(point => new DocumentSearchResult(
                     GetString(point.Payload, "source_type"),
                     GetString(point.Payload, "field_name"),
@@ -103,6 +121,67 @@ namespace GeoPulse.AI
                     GetString(point.Payload, "source_ref"),
                     point.Score))
                 .ToList();
+
+            if (results.Count > 0)
+            {
+                results = await RerankAsync(query, results, requestedTopK, cancellationToken);
+            }
+
+            return results;
+        }
+
+        /// <summary>
+        /// Реранжирует кандидатов cross-encoder'ом (если модель доступна) и оставляет не более
+        /// <paramref name="topK"/> чанков. Инструментировано спаном <c>rag.rerank</c> с тегами
+        /// <c>candidates_count</c>, <c>selected_count</c>, <c>reranker_enabled</c> и шагом
+        /// <c>geopulse_rag_step_duration_seconds{step="rerank"}</c>. При отключённом реранкере
+        /// или сбое скоринга возвращается исходный порядок Qdrant (graceful fallback).
+        /// </summary>
+        private async Task<List<DocumentSearchResult>> RerankAsync(
+            string query,
+            List<DocumentSearchResult> candidates,
+            int topK,
+            CancellationToken cancellationToken)
+        {
+            using var activity = AiTelemetry.StartActivity("rag.rerank");
+            var rerankerEnabled = _reranker.IsAvailable;
+            activity?.SetTag("candidates_count", candidates.Count);
+            activity?.SetTag("reranker_enabled", rerankerEnabled);
+
+            var selected = candidates;
+            if (rerankerEnabled && candidates.Count > 1)
+            {
+                var rerankStart = Stopwatch.GetTimestamp();
+                try
+                {
+                    var documents = candidates.Select(candidate => candidate.Content).ToList();
+                    var scores = await _reranker.ScoreAsync(query, documents, cancellationToken);
+                    if (scores.Length == candidates.Count)
+                    {
+                        selected = candidates
+                            .Select((candidate, index) => candidate with { Score = scores[index] })
+                            .OrderByDescending(candidate => candidate.Score)
+                            .ToList();
+                    }
+                }
+                catch (Exception)
+                {
+                    // Сбой скоринга не должен ломать поиск — остаётся порядок Qdrant.
+                    selected = candidates;
+                }
+                finally
+                {
+                    AiTelemetry.RecordStep("rerank", Stopwatch.GetElapsedTime(rerankStart).TotalSeconds);
+                }
+            }
+
+            if (selected.Count > topK)
+            {
+                selected = selected.Take(topK).ToList();
+            }
+
+            activity?.SetTag("selected_count", selected.Count);
+            return selected;
         }
 
         private static string? GetString(IDictionary<string, Value> payload, string key) =>

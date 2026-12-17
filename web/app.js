@@ -2699,12 +2699,40 @@
     container.appendChild(wrapper);
   }
 
+  // Готовит историю диалога для POST /api/documents/ask: последние 4 хода user/assistant
+  // (без pending/пустых), чтобы бэкенд мог переписать follow-up вопрос в самодостаточный запрос.
+  function buildAskHistory(messages) {
+    if (!Array.isArray(messages)) {
+      return [];
+    }
+    const turns = [];
+    for (const message of messages) {
+      if (!message || typeof message !== 'object') {
+        continue;
+      }
+      if (message.pending === true || message.error === true) {
+        continue;
+      }
+      if (message.role !== 'user' && message.role !== 'assistant') {
+        continue;
+      }
+      const text = typeof message.text === 'string' ? message.text.trim() : '';
+      if (text.length === 0) {
+        continue;
+      }
+      turns.push({ role: message.role, text: text });
+    }
+    return turns.slice(-4);
+  }
+
   async function askQuestion(question, options) {
     const text = String(question || '').trim();
     if (text.length === 0 || chatPending) {
       return;
     }
     const opts = options || {};
+    // История предыдущих ходов (до текущего вопроса) — для переписывания follow-up запроса.
+    const history = buildAskHistory(chatHistory);
     const input = el('chat-input');
     if (input !== null) {
       input.value = '';
@@ -2734,6 +2762,9 @@
       const payload = { question: text };
       if (typeof opts.field === 'string' && opts.field.trim().length > 0) {
         payload.field = opts.field.trim();
+      }
+      if (history.length > 0) {
+        payload.history = history;
       }
       const response = await postJson(ASK_ENDPOINT, payload);
       assistant.bubble.classList.remove('chat-pending');

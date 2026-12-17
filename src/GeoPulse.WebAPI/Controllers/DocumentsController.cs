@@ -6,8 +6,14 @@ using Microsoft.Extensions.AI;
 
 namespace GeoPulse.WebAPI.Controllers
 {
-    /// <summary>Запрос RAG-ответа по описаниям месторождений.</summary>
-    public sealed record AskRequest(string Question, string? Field);
+    /// <summary>
+    /// Запрос RAG-ответа по описаниям месторождений: вопрос, опциональное месторождение и
+    /// история диалога (последние ходы) для переписывания follow-up запроса перед поиском.
+    /// </summary>
+    public sealed record AskRequest(
+        string Question,
+        string? Field,
+        IReadOnlyList<ChatTurn>? History = null);
 
     /// <summary>Ответ RAG: текст модели и использованные источники.</summary>
     public sealed record AskResponse(string Answer, IReadOnlyList<DocumentSearchResult> Sources);
@@ -229,6 +235,8 @@ namespace GeoPulse.WebAPI.Controllers
 
         private readonly IDocumentSearchService _search;
         private readonly IChatClient _chat;
+        private readonly IQueryRewriter _queryRewriter;
+        private readonly AiRagOptions _ragOptions;
         private readonly ILogger<DocumentsController> _logger;
         private readonly IReadOnlyList<AITool> _tools;
         private readonly bool _disableThinking;
@@ -238,11 +246,15 @@ namespace GeoPulse.WebAPI.Controllers
             IDocumentSearchService search,
             IChatClient chat,
             AiChatOptions chatOptions,
+            IQueryRewriter queryRewriter,
+            AiRagOptions ragOptions,
             ILogger<DocumentsController> logger,
             IEnumerable<AIFunction> tools)
         {
             _search = search;
             _chat = chat;
+            _queryRewriter = queryRewriter;
+            _ragOptions = ragOptions;
             _logger = logger;
             _tools = tools.Cast<AITool>().ToList();
             _disableThinking = chatOptions.DisableThinking;
@@ -348,8 +360,19 @@ namespace GeoPulse.WebAPI.Controllers
             var requestStart = Stopwatch.GetTimestamp();
             var oneCIntent = IsOneCIntent(request.Question);
             var topK = oneCIntent ? OneCIntentTopK : DefaultTopK;
+
+            // Условное переписывание запроса: только при включённом флаге, вне 1C-интента и только
+            // при наличии истории диалога или выбранного на карте месторождения. Для одиночных
+            // single-turn вопросов LLM не вызывается (нулевая дополнительная латентность).
+            var shouldRewrite = _ragOptions.EnableQueryRewrite
+                && !oneCIntent
+                && (request.History is { Count: > 0 } || !string.IsNullOrWhiteSpace(request.Field));
+            var searchQuery = shouldRewrite
+                ? await _queryRewriter.RewriteAsync(request.Question, request.History, request.Field, cancellationToken)
+                : request.Question;
+
             var sources = await _search.SearchAsync(
-                request.Question,
+                searchQuery,
                 topK,
                 request.Field,
                 scoreThreshold: null,
@@ -398,8 +421,9 @@ namespace GeoPulse.WebAPI.Controllers
                 // чтобы локальная 8B-модель не теряла tool_call среди 9 схем.
                 var tools = SelectTools(oneCIntent);
                 _logger.LogInformation(
-                    "RAG routing: 1C intent={OneCIntent}, topK={TopK}, chunks={ChunkCount}, thinking={Thinking}, tools={Tools}",
+                    "RAG routing: 1C intent={OneCIntent}, rewrite={Rewrite}, topK={TopK}, chunks={ChunkCount}, thinking={Thinking}, tools={Tools}",
                     oneCIntent,
+                    shouldRewrite ? "on" : "off",
                     topK,
                     sources.Count,
                     oneCIntent && _disableThinking ? "off" : "default",

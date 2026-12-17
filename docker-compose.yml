@@ -256,6 +256,10 @@ services:
       AI__Embedding__ApiKey: ollama
       AI__Embedding__Model: bge-m3
       AI__Embedding__Dimensions: "1024"
+      # Advanced RAG: условное переписывание запроса (LLM) и ONNX cross-encoder реранкер.
+      AI__Rag__EnableQueryRewrite: "true"
+      AI__Rag__EnableReranker: "true"
+      AI__Rag__RerankerModelPath: models/reranker
       # OTLP-трейсинг (HTTP, PostgreSQL, ClickHouse, RAG/MCP) в Jaeger из профиля observability.
       OpenTelemetry__OtlpEndpoint: http://jaeger:4317
       # 1C:Enterprise OData (read-only). BaseUrl пуст -> встроенный mock/demo-провайдер.
@@ -265,6 +269,11 @@ services:
       OneC__Token: ""
       OneC__TimeoutSeconds: "5"
       OneC__Top: "20"
+    # 384m — паритет с продом: запас под ONNX Runtime cross-encoder реранкер (в процессе WebAPI).
+    mem_limit: 384m
+    # Веса ONNX-реранкера (scripts/download-reranker.sh) монтируются с хоста только на чтение.
+    volumes:
+      - ./models:/app/models:ro
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:

@@ -17,6 +17,10 @@
     <PackageReference Include="Microsoft.Extensions.AI.OpenAI" Version="10.11.1" />
     <!-- Векторное хранилище: коллекция geopulse_docs (1024 dims) + payload full-text индекс. -->
     <PackageReference Include="Qdrant.Client" Version="1.20.1" />
+    <!-- Advanced RAG: ONNX cross-encoder реранкер (in-process, без новых контейнеров) и
+         WordPiece/BERT-токенизатор (BertTokenizer) для пар (запрос, чанк). -->
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.32.0" />
+    <PackageReference Include="Microsoft.ML.Tokenizers" Version="3.0.0" />
     <PackageReference Include="Microsoft.Extensions.Configuration.Abstractions" Version="10.0.14" />
     <PackageReference Include="Microsoft.Extensions.Configuration.Binder" Version="10.0.14" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.14" />

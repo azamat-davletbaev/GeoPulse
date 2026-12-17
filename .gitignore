@@ -25,3 +25,7 @@ backup/
 *.trx
 # CatBoost генерирует каталог catboost_info при каждом обучении (ml/train_forecast.py).
 catboost_info/
+
+# Веса ONNX cross-encoder реранкера RAG (~23 МБ, скачиваются scripts/download-reranker.sh):
+# монтируются в webapi как ./models:/app/models:ro, в репозитории не хранятся.
+/models/

@@ -20,12 +20,20 @@ namespace GeoPulse.AI
             var chat = configuration.GetSection("AI:Chat").Get<AiChatOptions>() ?? new AiChatOptions();
             var embedding = configuration.GetSection("AI:Embedding").Get<AiEmbeddingOptions>() ?? new AiEmbeddingOptions();
             var search = configuration.GetSection("AI:Search").Get<AiSearchOptions>() ?? new AiSearchOptions();
+            var rag = configuration.GetSection("AI:Rag").Get<AiRagOptions>() ?? new AiRagOptions();
             var qdrant = configuration.GetSection("Qdrant").Get<QdrantOptions>() ?? new QdrantOptions();
 
             services.AddSingleton(chat);
             services.AddSingleton(embedding);
             services.AddSingleton(search);
+            services.AddSingleton(rag);
             services.AddSingleton(qdrant);
+
+            // Advanced RAG: условное переписывание запроса (LLM) и ONNX cross-encoder реранкер.
+            // Оба безопасно деградируют: rewriter возвращает исходный вопрос при сбое/таймауте,
+            // реранкер при отсутствии model.onnx/vocab.txt отключается (IsAvailable=false).
+            services.AddSingleton<IQueryRewriter, LlmQueryRewriter>();
+            services.AddSingleton<IReranker, OnnxCrossEncoderReranker>();
 
             services.AddSingleton(_ => new QdrantClient(qdrant.Host, qdrant.Port, qdrant.UseHttps));
 

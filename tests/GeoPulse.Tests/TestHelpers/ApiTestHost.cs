@@ -17,6 +17,11 @@ internal static class ApiTestHost
         // Настройки чат-модели по умолчанию: контроллеры, которым нужен AiChatOptions
         // (DocumentsController), конструируются без конфигурации в in-memory тестах.
         builder.Services.AddSingleton(new AiChatOptions());
+        // Настройки Advanced RAG и pass-through rewriter по умолчанию: DocumentsController
+        // конструируется без полной конфигурации, а тесты переписывания регистрируют свои
+        // IQueryRewriter/AiRagOptions после этих значений (последняя регистрация побеждает).
+        builder.Services.AddSingleton(new AiRagOptions());
+        builder.Services.AddSingleton<IQueryRewriter>(new PassthroughQueryRewriter());
 
         configureServices(builder.Services);
 
@@ -26,4 +31,17 @@ internal static class ApiTestHost
 
         return (app, app.GetTestClient());
     }
+}
+
+/// <summary>
+/// Pass-through переписыватель запроса для тестов по умолчанию: возвращает исходный вопрос,
+/// чтобы базовые тесты RAG-эндпоинта не зависели от LLM-переписывания.
+/// </summary>
+internal sealed class PassthroughQueryRewriter : IQueryRewriter
+{
+    public Task<string> RewriteAsync(
+        string question,
+        IReadOnlyList<ChatTurn>? history,
+        string? field,
+        CancellationToken cancellationToken = default) => Task.FromResult(question);
 }

@@ -64,6 +64,42 @@ namespace GeoPulse.AI
         public float ScoreThreshold { get; set; } = 0.48f;
     }
 
+    /// <summary>
+    /// Настройки Advanced RAG (секция <c>AI:Rag</c>): условное переписывание запроса (LLM) перед
+    /// поиском и легковесный ONNX cross-encoder реранкер кандидатов Qdrant.
+    /// </summary>
+    public sealed class AiRagOptions
+    {
+        /// <summary>
+        /// Включить условное переписывание follow-up/карточного запроса в один самодостаточный
+        /// английский поисковый запрос. Срабатывает только при наличии истории диалога или
+        /// выбранного на карте месторождения (<c>Field</c>) и никогда — для 1C-интента и
+        /// одиночных вопросов, поэтому single-turn запросы не платят лишнюю LLM-латентность.
+        /// </summary>
+        public bool EnableQueryRewrite { get; set; } = true;
+
+        /// <summary>Таймаут переписывания запроса (секунды); при превышении — fallback на оригинал.</summary>
+        public int QueryRewriteTimeoutSeconds { get; set; } = 4;
+
+        /// <summary>
+        /// Включить cross-encoder реранкер. Если модель на диске отсутствует, поиск автоматически
+        /// откатывается на стандартный Qdrant TopK/ScoreThreshold без ошибок.
+        /// </summary>
+        public bool EnableReranker { get; set; } = true;
+
+        /// <summary>
+        /// Каталог с файлами реранкера (<c>model.onnx</c> + <c>vocab.txt</c>). Относительный путь
+        /// разрешается от каталога приложения (<see cref="System.AppContext.BaseDirectory"/>).
+        /// </summary>
+        public string RerankerModelPath { get; set; } = "models/reranker";
+
+        /// <summary>Сколько кандидатов запрашивать из Qdrant перед реранжированием.</summary>
+        public int RerankerCandidateTopK { get; set; } = 15;
+
+        /// <summary>Минимальный cosine score кандидата Qdrant для реранкера (ниже — отбрасывается).</summary>
+        public float RerankerMinScore { get; set; } = 0.25f;
+    }
+
     /// <summary>Настройки подключения к Qdrant (секция Qdrant).</summary>
     public sealed class QdrantOptions
     {
