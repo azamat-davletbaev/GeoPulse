@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#050b13">
   <title>GeoPulse — интерактивная карта и AI-аналитика Норвежского шельфа</title>
   <!-- Стили и библиотеки — только локальные vendor-файлы (web/vendor/): Leaflet (карта),
        ECharts (графики), Inter (шрифт подключается в style.css). Внешних CDN нет:
@@ -37,7 +38,11 @@
     <main id="map" class="data-pending" aria-label="Карта скважин">
       <!-- Сворачиваемый левый сайдбар месторождений (по умолчанию свёрнут). -->
       <button id="field-drawer-toggle" type="button" class="field-drawer-toggle"
-              aria-controls="field-drawer" aria-expanded="false">Месторождения</button>
+              aria-controls="field-drawer" aria-expanded="false">
+        <span class="field-drawer-toggle-icon" aria-hidden="true">☰</span>
+        <span class="field-drawer-toggle-label">Месторождения</span>
+        <span class="field-drawer-toggle-chevron" aria-hidden="true"></span>
+      </button>
       <aside id="field-drawer" class="field-drawer" aria-label="Список месторождений" aria-hidden="true">
         <div class="field-drawer-head">
           <span class="field-drawer-title">Месторождения</span>
@@ -49,6 +54,7 @@
         </div>
         <ul id="field-drawer-list" class="field-drawer-list"></ul>
       </aside>
+
     </main>
 
     <!-- Переключатели слоёв SODIR. Лицензии, месторождения и стволы включены
@@ -89,7 +95,7 @@
           <div class="panel-scroll">
             <div class="panel-card-head">
               <h2 id="panel-title" class="panel-title"></h2>
-              <button id="ask-ai" type="button" class="button panel-ask" hidden>Спросить AI об объекте</button>
+              <button id="ask-ai" type="button" class="button panel-ask" hidden>Спросить AI</button>
             </div>
             <div id="card-empty" class="card-empty">
               Выберите скважину или объект SODIR на карте или через поиск — здесь появится карточка
@@ -112,6 +118,13 @@
           </div>
         </section>
         <section id="tab-ai-pane" class="panel-pane" role="tabpanel" aria-labelledby="tab-ai">
+          <div class="chat-copilot-head">
+            <span class="copilot-identity">
+              <span class="copilot-orb" aria-hidden="true"></span>
+              AI-ассистент
+              <span class="copilot-sub">RAG · GeoPulse DB · 1С</span>
+            </span>
+          </div>
           <div id="chat-messages" class="chat-messages" aria-live="polite"></div>
           <div class="chat-composer">
             <div id="chat-prompts" class="chat-prompts"></div>
@@ -132,6 +145,7 @@
   <script src="/vendor/leaflet/leaflet.js"></script>
   <script src="/vendor/echarts.min.js"></script>
   <script src="/common.js"></script>
+  <script src="/ui.js"></script>
   <script src="/app.js"></script>
   <script src="/nav.js"></script>
 </body>

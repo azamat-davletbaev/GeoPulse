@@ -179,8 +179,9 @@
   const ASK_ENDPOINT = '/api/documents/ask';
   const PROMPTS_URL = '/prompts.json';
   const CHAT_GREETING =
-    'Здравствуйте! Спросите о месторождениях Норвежского шельфа, лицензиях, геологии и добыче — ' +
-    'ответ будет основан на описаниях SODIR.';
+    'Здравствуйте! Я AI-ассистент GeoPulse. Спросите о месторождениях и лицензиях Норвежского шельфа, ' +
+    'попросите прогноз по скважине, Excel-отчёт по Volve или проверьте остаток насоса в 1С. ' +
+    'В ответах источники помечаются [Field/Heading], [БД GeoPulse] и [1С].';
   const CHAT_PENDING_TEXT = 'Думаю над ответом…';
   const CHAT_PENDING_RESTORED_TEXT =
     'Ответ не был получен: запрос прервался при переходе на другую страницу. Повторите вопрос.';
@@ -320,6 +321,28 @@
     return totalOil > 0 ? (oil / totalOil) * 100 : 0;
   }
 
+  // Бейджи типа скважины: OP (добывающая, Producer) и WI (нагнетательная,
+  // Injector). Неизвестный тип не рисуем — API может не прислать поле.
+  function wellTypeMeta(type) {
+    const raw = String(type ?? '').trim().toUpperCase();
+    if (raw === 'OP') {
+      return { code: 'OP', label: 'Добывающая (Producer)', kind: 'op' };
+    }
+    if (raw === 'WI') {
+      return { code: 'WI', label: 'Нагнетательная (Injector)', kind: 'wi' };
+    }
+    return null;
+  }
+
+  function wellTypeBadge(well) {
+    const meta = wellTypeMeta(well && well.type);
+    if (meta === null) {
+      return '';
+    }
+    return `<span class="well-type-badge is-${meta.kind}">` +
+      `${escapeHtml(meta.code)}</span>`;
+  }
+
   // Отчёт по скважине адресуется кодом НПД — как и остальные ресурсы /api/wells.
   function reportUrl(well) {
     const wellCode = Number(well.npdWellBoreCode);
@@ -384,7 +407,13 @@
       ? ''
       : `<a class="button summary-report" href="${url}">Скачать отчёт (Excel)</a>`;
 
-    return `<dl class="summary-list">${rows}</dl>${report}`;
+    const typeMeta = wellTypeMeta(well.type);
+    const badges = typeMeta === null
+      ? ''
+      : `<div class="well-badge-row">${wellTypeBadge(well)}` +
+        `<span class="well-type-note">${escapeHtml(typeMeta.label)}</span></div>`;
+
+    return `${badges}<dl class="summary-list">${rows}</dl>${report}`;
   }
 
   // Подпись забоя: MD последнего замера траектории. Значение берётся из данных,
@@ -736,11 +765,9 @@
         summaryRow('Код НПД', escapeHtml(props.npdidWellbore || '—'));
     }
 
-    const url = props.factMapUrl;
-    const link = typeof url === 'string' && /^https?:\/\//i.test(url)
-      ? `<a class="button summary-report" href="${escapeHtml(url)}" target="_blank" rel="noopener">Открыть на FactMaps</a>`
-      : '';
-    return `<dl class="summary-list">${rows}</dl>${link}`;
+    // Внешние ссылки на карту SODIR намеренно не выводим: карточка объекта
+    // и так открывает всю информацию внутри GeoPulse.
+    return `<dl class="summary-list">${rows}</dl>`;
   }
 
   function sodirCardTitle(type, properties) {
@@ -754,7 +781,7 @@
     return `Ствол ${props.wellboreName || ''}`.trim();
   }
 
-  function showSodirCard(type, properties) {
+  function showSodirCard(type, properties, options) {
     const props = properties || {};
     el('panel-title').textContent = sodirCardTitle(type, props);
     el('panel-error').hidden = true;
@@ -770,7 +797,11 @@
     }
     setAskButtonVisible(true);
     openPanel();
-    activateTab('card');
+    // Автоматическое восстановление выбранного объекта после перезагрузки
+    // наполняет карточку, но не уводит с вкладки «AI-ассистент».
+    if (!options || options.switchTab !== false) {
+      activateTab('card');
+    }
   }
 
   function initSidebar() {
@@ -1121,7 +1152,8 @@
       }
 
       return `<li><button type="button" class="well-row" data-well-id="${wellId}" aria-pressed="false">` +
-        `<span class="well-row-name">${escapeHtml(well.name)}</span>` +
+        `<span class="well-row-name">${wellTypeBadge(well)}` +
+        `<span class="well-row-label">${escapeHtml(well.name)}</span></span>` +
         `<span class="well-row-value">${wellOilText(wellId)}</span>` +
         `</button></li>`;
     }).join('');
@@ -1327,6 +1359,10 @@
         opacity: TRAJECTORY_CORE_OPACITY
       }).addTo(layer);
       trajectory.core.on('click', select);
+      trajectory.core.bindPopup(() => volveWellPopupHtml(well), {
+        className: 'gp-popup',
+        maxWidth: 320
+      });
     }
 
     // Забой — незалитый кружок в последней точке траектории (по MD) с подписью MD.
@@ -1349,6 +1385,10 @@
       offset: L.point(BOTTOMHOLE_LABEL_OFFSET_X, 0)
     });
     trajectory.bottom.on('click', select);
+    trajectory.bottom.bindPopup(() => volveWellPopupHtml(well), {
+      className: 'gp-popup',
+      maxWidth: 320
+    });
 
     const entry = wellLayers.get(well.wellId) || { well, marker: null };
     entry.trajectory = trajectory;
@@ -1400,6 +1440,10 @@
         interactive: false,
         opacity: 1,
         offset: L.point(WELL_LABEL_OFFSET_X, labelOffsetY)
+      });
+      marker.bindPopup(() => volveWellPopupHtml(well), {
+        className: 'gp-popup',
+        maxWidth: 320
       });
       marker.on('click', () => toggleWellSelection(well));
       marker.addTo(map);
@@ -1905,7 +1949,7 @@
     }
   }
 
-  function selectSodirObject(type, properties, layer) {
+  function selectSodirObject(type, properties, layer, options) {
     if (selectedWell !== null) {
       // Убираем подсветку скважины Volve, но панель не закрываем — на её месте
       // показываем карточку выбранного объекта SODIR.
@@ -1921,7 +1965,7 @@
     selectedSodir = { type, properties: properties || {}, layer: layer || null };
     styleSodirPolygon(selectedSodir.layer, selectedSodir.type, true);
     syncWellListSelection();
-    showSodirCard(type, selectedSodir.properties);
+    showSodirCard(type, selectedSodir.properties, options);
     persistSelection();
   }
 
@@ -2050,7 +2094,9 @@
       pendingSelection = null;
       selectionRestored = true;
       if (well !== undefined) {
-        selectWell(well);
+        // После F5/Ctrl+F5 выбранная скважина восстанавливается (подсветка,
+        // график, сводка), но активной остаётся вкладка «AI-ассистент».
+        selectWell(well, { switchTab: false });
       }
       return;
     }
@@ -2073,7 +2119,7 @@
       }
       pendingSelection = null;
       selectionRestored = true;
-      selectSodirObject(type, properties, layer);
+      selectSodirObject(type, properties, layer, { switchTab: false });
       return;
     }
     pendingSelection = null;
@@ -2086,26 +2132,24 @@
     return `<div class="sodir-popup-row"><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`;
   }
 
-  function popupLink(label, url) {
-    if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) {
-      return '';
-    }
-    return `<div class="sodir-popup-row"><dt>${escapeHtml(label)}</dt>` +
-      `<dd><a href="${escapeHtml(url)}" target="_blank" rel="noopener">Открыть на FactMaps</a></dd></div>`;
-  }
-
-  // Кнопка попапа SODIR (лицензия/месторождение): переключает сайдбар на
-  // AI-ассистента и задаёт вопрос об объекте. Тип и имя уходят в data-атрибуты
+  // Кнопка попапа любого объекта (лицензия, месторождение, ствол SODIR,
+  // скважина Volve): переключает сайдбар на AI-ассистента и задаёт вопрос
+  // об объекте. Тип, имя и (опционально) месторождение уходят в data-атрибуты
   // (экранировано escapeHtml), клик ловится делегированным обработчиком
   // initSodirPopupAskAi.
-  function popupAskAiButton(type, name) {
+  function popupAskAiButton(type, name, field) {
     const label = typeof name === 'string' ? name.trim() : '';
     if (label.length === 0) {
       return '';
     }
+    const fieldName = typeof field === 'string' ? field.trim() : '';
+    const fieldAttr = fieldName.length > 0
+      ? ` data-ask-field="${escapeHtml(fieldName)}"`
+      : '';
     return `<div class="sodir-popup-actions">` +
       `<button type="button" class="popup-ask-ai-btn" data-ask-type="${escapeHtml(type)}" ` +
-      `data-ask-name="${escapeHtml(label)}">Спросить у AI ассистента</button></div>`;
+      `data-ask-name="${escapeHtml(label)}"${fieldAttr} ` +
+      `aria-label="Спросить у AI-ассистента: ${escapeHtml(label)}">Спросить у AI-ассистента</button></div>`;
   }
 
   function licencePopupHtml(properties) {
@@ -2113,8 +2157,7 @@
     const rows =
       popupRow('Статус', props.status) +
       popupRow('Район', props.mainArea) +
-      popupRow('Фаза', props.phaseCurrent) +
-      popupLink('Карта', props.factMapUrl);
+      popupRow('Фаза', props.phaseCurrent);
     return `<div class="sodir-popup"><div class="sodir-popup-title">Лицензия ${escapeHtml(props.name || '')}</div>` +
       `<dl class="sodir-popup-list">${rows}</dl>` +
       popupAskAiButton('licence', props.name) +
@@ -2164,14 +2207,61 @@
     return SODIR_WELLBORE_COLOR_OTHER;
   }
 
+  // Назначение ствола SODIR (wlbPurpose) — по-русски, с исходным кодом.
+  function sodirPurposeLabel(purpose) {
+    const raw = typeof purpose === 'string' ? purpose.trim() : '';
+    if (raw.length === 0) {
+      return '';
+    }
+    const labels = {
+      PRODUCTION: 'добывающая',
+      INJECTION: 'нагнетательная',
+      WILDCAT: 'поисково-разведочная',
+      APPRAISAL: 'оценочная',
+      OBSERVATION: 'наблюдательная'
+    };
+    const translated = labels[raw.toUpperCase()];
+    return translated ? `${raw} — ${translated}` : raw;
+  }
+
   function wellborePopupHtml(properties) {
     const props = properties || {};
     const rows =
       popupRow('Месторождение', props.fieldName) +
-      popupRow('Назначение', props.purpose) +
+      popupRow('Назначение', sodirPurposeLabel(props.purpose)) +
       popupRow('Код НПД', props.npdidWellbore);
     return `<div class="sodir-popup"><div class="sodir-popup-title">Ствол ${escapeHtml(props.wellboreName || '')}</div>` +
-      `<dl class="sodir-popup-list">${rows}</dl></div>`;
+      `<dl class="sodir-popup-list">${rows}</dl>` +
+      popupAskAiButton('wellbore', props.wellboreName, props.fieldName) +
+      `</div>`;
+  }
+
+  // Попап скважины Volve: код НПД, месторождение, тип OP/WI и глубины.
+  // Кнопка «Спросить у AI-ассистента» уходит в тот же делегированный обработчик,
+  // что и попапы SODIR.
+  function volveWellPopupHtml(well) {
+    if (!well || typeof well !== 'object') {
+      return '';
+    }
+    const meta = wellTypeMeta(well.type);
+    const typeRow = meta === null
+      ? popupRow('Тип', well.type || '—')
+      : `<div class="sodir-popup-row"><dt>Тип</dt>` +
+        `<dd class="sodir-popup-type">${wellTypeBadge(well)}` +
+        `<span>${escapeHtml(meta.label)}</span></dd></div>`;
+    const md = toFiniteNumber(well.tdMd);
+    const tvd = toFiniteNumber(well.tdTvd);
+    const rows = popupRow('Месторождение', well.field) +
+      typeRow +
+      popupRow('Код НПД', well.npdWellBoreCode) +
+      (md === null ? '' : popupRow('Забой (MD)', `${formatNumber(md)} м`)) +
+      (tvd === null ? '' : popupRow('Забой (TVD)', `${formatNumber(tvd)} м`));
+
+    return `<div class="sodir-popup sodir-popup-well">` +
+      `<div class="sodir-popup-title">Скважина ${escapeHtml(well.name || '')}</div>` +
+      `<dl class="sodir-popup-list">${rows}</dl>` +
+      popupAskAiButton('volve-well', well.name, well.field || 'VOLVE') +
+      `</div>`;
   }
 
   // Слой стволов SODIR (~8 500 точек) рисуется через Canvas-рендерер Leaflet:
@@ -2591,20 +2681,48 @@
     if (!source || typeof source !== 'object') {
       return '';
     }
-    const label = [source.fieldName, source.heading]
+    const label = [source.fieldName || source.wellName, source.heading]
       .filter((part) => typeof part === 'string' && part.length > 0)
       .join(' / ');
-    const score = typeof source.score === 'number' ? source.score.toFixed(2) : '';
     if (label.length === 0) {
-      return score ? `Источник (${score})` : 'Источник';
+      return 'Источник';
     }
-    return score ? `${label} (${score})` : label;
+    return label;
+  }
+
+  // Тип источника → бейдж. Сервер отдаёт sourceType (пока это field_description
+  // из Qdrant), а [БД GeoPulse] и [1С] приходят inline-цитатами в тексте ответа.
+  function sourceTypeBadge(source) {
+    const raw = String(source && source.sourceType ? source.sourceType : '').trim().toLowerCase();
+    if (raw.includes('1c') || raw.includes('1с')) {
+      return {
+        cls: 'is-1c',
+        label: '1С'
+      };
+    }
+    if (raw.includes('db') || raw.includes('geopulse') || raw.includes('sql') || raw.includes('database')) {
+      return {
+        cls: 'is-db',
+        label: 'БД GeoPulse'
+      };
+    }
+    return {
+      cls: 'is-doc',
+      label: 'Field / Heading'
+    };
   }
 
   function appendSources(wrapper, sources) {
     if (!Array.isArray(sources) || sources.length === 0) {
       return;
     }
+    const block = document.createElement('div');
+    block.className = 'chat-source-block';
+    const title = document.createElement('div');
+    title.className = 'chat-sources-title';
+    title.textContent = 'Источники';
+    block.appendChild(title);
+
     const list = document.createElement('ul');
     list.className = 'chat-sources';
     for (const source of sources) {
@@ -2612,14 +2730,71 @@
       if (!text) {
         continue;
       }
+      const meta = sourceTypeBadge(source);
       const item = document.createElement('li');
-      item.textContent = text;
+      item.className = 'chat-source';
+      const score = typeof source.score === 'number' ? source.score.toFixed(2) : '';
+
+      const badge = document.createElement('span');
+      badge.className = `source-badge ${meta.cls}`;
+      badge.textContent = meta.label;
+      const label = document.createElement('span');
+      label.className = 'chat-source-text';
+      label.textContent = text;
+      item.appendChild(badge);
+      item.appendChild(label);
+      if (score) {
+        const scoreNode = document.createElement('span');
+        scoreNode.className = 'chat-source-score';
+        scoreNode.textContent = score;
+        item.appendChild(scoreNode);
+      }
       list.appendChild(item);
     }
     if (list.childElementCount > 0) {
-      wrapper.appendChild(list);
+      block.appendChild(list);
+      wrapper.appendChild(block);
       scrollChatToBottom();
     }
+  }
+
+  // Inline-цитаты в ответе модели: [Field/Heading], [БД GeoPulse], [1С].
+  // Текст ответа экранируется, в разметку попадают только наши span-бейджи —
+  // HTML из ответа LLM не интерпретируется.
+  const CHAT_CITATION_RE = /\[(БД GeoPulse|1[СC])\]|\[([^\[\]\n]{1,160})\/([^\[\]\n]{1,160})\]/g;
+
+  function answerHtml(text) {
+    const source = typeof text === 'string' ? text : '';
+    let html = '';
+    let lastIndex = 0;
+    CHAT_CITATION_RE.lastIndex = 0;
+    let match;
+    while ((match = CHAT_CITATION_RE.exec(source)) !== null) {
+      html += escapeHtml(source.slice(lastIndex, match.index));
+      if (match[1]) {
+        const isOneC = /1[СC]/.test(match[1]);
+        const label = isOneC ? '1С' : match[1];
+        const cls = isOneC ? 'cite-1c' : 'cite-db';
+        html += `<span class="cite-badge ${cls}">` +
+          `${escapeHtml(label)}</span>`;
+      } else {
+        const field = match[2].trim();
+        const heading = match[3].trim();
+        // Приветствие и подсказки перечисляют сам формат «[Field/Heading]» —
+        // не дублируем бейдж-префикс, а показываем один аккуратный чип.
+        if (field.toLowerCase() === 'field' && heading.toLowerCase() === 'heading') {
+          html += `<span class="cite-badge cite-doc cite-format">` +
+            `Field / Heading</span>`;
+        } else {
+          html += `<span class="cite-badge cite-doc">` +
+            `<span class="cite-doc-mark">Field / Heading</span>` +
+            `${escapeHtml(field)} / ${escapeHtml(heading)}</span>`;
+        }
+      }
+      lastIndex = match.index + match[0].length;
+    }
+    html += escapeHtml(source.slice(lastIndex));
+    return html;
   }
 
   // ------------------------------------------------------------------
@@ -2800,7 +2975,8 @@
           }
         });
       }
-      control.className = 'chat-action';
+      control.className = `chat-action chat-action-${action.type}`;
+      control.setAttribute('data-action-type', action.type);
       control.textContent = action.label;
       list.appendChild(control);
     }
@@ -2852,7 +3028,9 @@
         continue;
       }
       compact.push({
+        sourceType: typeof source.sourceType === 'string' ? source.sourceType : undefined,
         fieldName: typeof source.fieldName === 'string' ? source.fieldName : undefined,
+        wellName: typeof source.wellName === 'string' ? source.wellName : undefined,
         heading: typeof source.heading === 'string' ? source.heading : undefined,
         score: typeof source.score === 'number' ? source.score : undefined
       });
@@ -2881,7 +3059,11 @@
         text = parsed.text;
         actions = mergeActions(actions, parsed.actions);
       }
-      bubble.textContent = text;
+      if (message.role === 'assistant' && !message.error) {
+        bubble.innerHTML = answerHtml(text);
+      } else {
+        bubble.textContent = text;
+      }
       if (message.error) {
         bubble.classList.add('chat-error');
       }
@@ -2979,7 +3161,7 @@
       const actions = mergeActions(
         response ? compactActions(response.actions) : null,
         parsedAnswer.actions);
-      assistant.bubble.textContent = parsedAnswer.text;
+      assistant.bubble.innerHTML = answerHtml(parsedAnswer.text);
       appendSources(assistant.wrapper, sources);
       appendActions(assistant.wrapper, actions);
 
@@ -3071,7 +3253,10 @@
 
     chatHistory = loadChatHistory();
     if (chatHistory.length === 0) {
-      appendChatMessage('assistant', CHAT_GREETING);
+      const greeting = appendChatMessage('assistant', CHAT_GREETING);
+      if (greeting !== null) {
+        greeting.bubble.innerHTML = answerHtml(CHAT_GREETING);
+      }
     } else {
       for (const message of chatHistory) {
         renderStoredChatMessage(message);
@@ -3132,7 +3317,7 @@
 
   // Вопрос об объекте SODIR из попапа карты: тот же путь, что и у кнопки
   // «Спросить AI об объекте», но тип и имя приходят из data-атрибутов кнопки.
-  function askAiAboutSodir(type, name) {
+  function askAiAboutSodir(type, name, field) {
     const label = String(name || '').trim();
     if (label.length === 0) {
       return;
@@ -3140,28 +3325,46 @@
     if (map && typeof map.closePopup === 'function') {
       map.closePopup();
     }
-    const isLicence = type === 'licence';
-    const question = isLicence
-      ? `Расскажи о лицензии ${label} на Норвежском шельфе: какие месторождения и открытия с ней связаны.`
-      : `Расскажи о месторождении ${label} и его разработке.`;
+    const fieldName = String(field || '').trim();
+    let question;
+    let filter;
+    if (type === 'licence') {
+      // Лицензия объединяет несколько полей, точного field_name для неё нет.
+      question = `Расскажи о лицензии ${label} на Норвежском шельфе: какие месторождения и открытия с ней связаны.`;
+      filter = undefined;
+    } else if (type === 'field') {
+      question = `Расскажи о месторождении ${label} и его разработке.`;
+      filter = label;
+    } else if (type === 'volve-well') {
+      question = `Расскажи о скважине ${label} и разработке месторождения Volve.`;
+      filter = 'VOLVE';
+    } else if (type === 'wellbore') {
+      const fieldPart = fieldName.length > 0 ? ` на месторождении ${fieldName}` : '';
+      question = `Расскажи о стволе ${label}${fieldPart}.`;
+      filter = fieldName.length > 0 ? fieldName : undefined;
+    } else {
+      const fieldPart = fieldName.length > 0 ? ` на месторождении ${fieldName}` : '';
+      question = `Расскажи об объекте ${label}${fieldPart}.`;
+      filter = fieldName.length > 0 ? fieldName : undefined;
+    }
     activateTab('ai');
     openPanel();
     const input = el('chat-input');
     if (input !== null) {
       input.value = question;
     }
-    // Фильтр по месторождению задаётся только для поля: лицензия охватывает
-    // несколько месторождений, и одного field_name для неё не существует.
-    askQuestion(question, isLicence ? undefined : { field: label });
+    askQuestion(question, filter ? { field: filter } : undefined);
   }
 
-  // Делегированный обработчик кнопок «Спросить у AI ассистента» в попапах
-  // SODIR: попапы Leaflet создаются динамически, поэтому ловим клик на уровне
-  // документа, а тип и имя объекта читаем из data-ask-type / data-ask-name.
+  // Делегированный обработчик кнопок «Спросить у AI-ассистента» в попапах
+  // всех объектов: Leaflet создаёт попапы динамически, поэтому ловим клик на
+  // уровне документа, а тип, имя и месторождение читаем из data-атрибутов.
   function initSodirPopupAskAi() {
     if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') {
       return;
     }
+    // Фаза захвата: контент Leaflet-попапов останавливает всплытие click,
+    // поэтому обработчик кнопки обязан сработать до всплытия к попапу.
     document.addEventListener('click', (event) => {
       const target = event && event.target;
       const button = target && typeof target.closest === 'function'
@@ -3173,8 +3376,14 @@
       if (typeof event.preventDefault === 'function') {
         event.preventDefault();
       }
-      askAiAboutSodir(button.getAttribute('data-ask-type'), button.getAttribute('data-ask-name'));
-    });
+      if (typeof event.stopPropagation === 'function') {
+        event.stopPropagation();
+      }
+      askAiAboutSodir(
+        button.getAttribute('data-ask-type'),
+        button.getAttribute('data-ask-name'),
+        button.getAttribute('data-ask-field'));
+    }, true);
   }
 
   function showLoadError(error) {
@@ -3358,6 +3567,21 @@
       sessionStorage.setItem(INTRO_SESSION_KEY, '1');
       startIntro(tilesReady, located, list);
     }
+  }
+
+  // ------------------------------------------------------------------
+  // Мостик для ui.js: быстрый тур (и ссылка /?open=ai с других страниц) может
+  // попросить открыть AI-ассистента, не трогая внутренности модуля карты.
+  // ------------------------------------------------------------------
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('geopulse:open-chat', () => {
+      activateTab('ai');
+      openPanel();
+      const input = el('chat-input');
+      if (input !== null && !isMobileLayout() && typeof input.focus === 'function') {
+        input.focus();
+      }
+    });
   }
 
   // Кнопка закрытия панели: без неё страница работает, поэтому отсутствие элемента

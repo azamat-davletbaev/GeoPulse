@@ -9,15 +9,15 @@
   // Фон и панели осветлены на одну ступень под светлую подложку карты,
   // акценты и цвета графиков остаются прежними.
   const PALETTE = {
-    bg: '#0e1220',
-    panel: '#181f2b',
-    border: '#232c3b',
+    bg: '#050b13',
+    panel: '#0c1624',
+    border: '#1c2b3f',
     oil: '#e8a13c',
     water: '#5ec8e5',
     gas: '#7fd1a8',
     injection: '#7d93a8',
-    text: '#e8ecf2',
-    muted: '#8b95a5'
+    text: '#eef3fb',
+    muted: '#93a4bb'
   };
 
   // Шрифт для подписей ECharts: canvas не читает CSS-переменные, поэтому дублируем стек.
@@ -196,17 +196,27 @@
         trigger: 'axis',
         backgroundColor: PALETTE.panel,
         borderColor: PALETTE.border,
+        borderWidth: 1,
+        padding: [8, 10],
+        confine: true,
+        extraCssText: 'border-radius:10px;box-shadow:0 12px 30px rgba(0,0,0,.45);backdrop-filter:blur(8px);',
         textStyle: { color: PALETTE.text, fontSize: 12 },
         axisPointer: { lineStyle: { color: PALETTE.muted } }
       },
       legend: o.legend === false
         ? { show: false }
         : {
+            // На узких экранах у прогноза 7 серий: обычная легенда занимает
+            // несколько строк и съедает график. scroll держит её в одну строку.
+            type: 'scroll',
             bottom: 0,
             textStyle: { color: PALETTE.muted },
             icon: 'roundRect',
             itemWidth: 14,
-            itemHeight: 10
+            itemHeight: 10,
+            pageIconColor: PALETTE.text,
+            pageIconInactiveColor: PALETTE.muted,
+            pageTextStyle: { color: PALETTE.muted }
           },
       xAxis: {
         type: 'category',

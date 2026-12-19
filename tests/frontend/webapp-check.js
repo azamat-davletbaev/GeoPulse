@@ -10,7 +10,8 @@
 //           каждая сломанная скважина изолирована своим guard'ом;
 //   empty — валидных координат нет вовсе: карта остаётся на нейтральном виде;
 //   select — выбор скважины кликом по устью, линии и забою: панель со сводкой и
-//           списком, бирюзовая подсветка, повторный клик снимает выбор, попапа нет;
+//           списком, бирюзовая подсветка, повторный клик снимает выбор, у Volve
+//           и SODIR-объектов есть попап с кнопкой «Спросить у AI-ассистента»;
 //   autoselect — после прилёта панель открывается сама на скважине с максимальной
 //           суммарной нефтью (график, сводка, бирюзовая подсветка);
 //   sodir — слои SODIR: кружок ствола ловит свой клик и выигрывает у полигона
@@ -165,9 +166,23 @@ const map = {
 };
 
 const built = { polylines: [], circleMarkers: [], groups: [], polygons: [], geojsonGroups: [], renderers: [] };
-// Попап с карты убран целиком (сводка живёт в правой панели) — счётчик должен
-// остаться нулевым: стенд ловит возврат bindPopup на слой.
+// Попапы объектов карты теперь часть UX: стенд считает привязки и сохраняет
+// контент, чтобы проверить наличие кнопки «Спросить у AI-ассистента».
 const popupBinds = { count: 0 };
+
+// Текст попапа слоя: bindPopup принимает и строку, и функцию (Leaflet вызывает
+// её при открытии), поэтому стенд умеет оба варианта.
+function popupContent(layer) {
+  if (!layer || !layer.popup) {
+    return '';
+  }
+  const content = layer.popup.content;
+  try {
+    return typeof content === 'function' ? String(content()) : String(content);
+  } catch (error) {
+    return '';
+  }
+}
 
 function makePath(kind, latlngs, options) {
   const handlers = new Map();
@@ -177,8 +192,10 @@ function makePath(kind, latlngs, options) {
     options,
     tooltip: null,
     styles: [],
-    bindPopup: () => {
+    popup: null,
+    bindPopup: (content, popupOptions) => {
       popupBinds.count += 1;
+      layer.popup = { content, options: popupOptions };
       return layer;
     },
     bindTooltip(content, tooltipOptions) {
@@ -603,9 +620,22 @@ async function checkSelection(problems) {
 
   const lastStyle = (layer) => layer.styles[layer.styles.length - 1] || {};
 
-  // 1. Листа-попапа Leaflet больше нет: bindPopup не вызывается ни разу.
-  if (popupBinds.count !== 0) {
-    problems.push('вернулся попап Leaflet: bindPopup вызван ' + popupBinds.count + ' раз');
+  // 1. Попапы объектов Volve содержат кнопку «Спросить у AI-ассистента»,
+  //    а внешних ссылок FactMaps в них нет.
+  if (popupBinds.count === 0) {
+    problems.push('у объектов Volve не привязан попап');
+  }
+  const wellheadPopup = popupContent(built.circleMarkers[0]);
+  if (wellheadPopup.indexOf('popup-ask-ai-btn') === -1 ||
+      wellheadPopup.indexOf('Спросить у AI-ассистента') === -1) {
+    problems.push('в попапе скважины Volve нет кнопки «Спросить у AI-ассистента»');
+  }
+  if (/FactMaps/i.test(wellheadPopup)) {
+    problems.push('в попапе скважины Volve осталась ссылка FactMaps');
+  }
+  const trajectoryPopup = popupContent(built.polylines[1]);
+  if (trajectoryPopup.indexOf('popup-ask-ai-btn') === -1) {
+    problems.push('в попапе траектории Volve нет кнопки «Спросить у AI-ассистента»');
   }
 
   // 2. До выбора скважины карточка пуста: на десктопе сайдбар всегда виден и
@@ -777,6 +807,15 @@ async function checkSodir(problems) {
     return;
   }
 
+  // 1а. В попапе ствола SODIR есть кнопка «Спросить у AI-ассистента».
+  const wellborePopup = wellboreGroup.children
+    .map((child) => popupContent(child))
+    .find((html) => html.indexOf('WB-A') !== -1) || '';
+  if (wellborePopup.indexOf('popup-ask-ai-btn') === -1 ||
+      wellborePopup.indexOf('data-ask-type="wellbore"') === -1) {
+    problems.push('в попапе ствола SODIR нет кнопки «Спросить у AI-ассистента»');
+  }
+
   // 2. Клик по кружку ствола открывает карточку ствола.
   const onWellbore = clickAt(sodirPoints.A.containerPoint);
   if (onWellbore.stopped !== 1) {
@@ -797,6 +836,10 @@ async function checkSodir(problems) {
   if (fieldLayer === null) {
     problems.push('слой месторождений SODIR не построен');
   } else {
+    const fieldPopup = popupContent(fieldLayer);
+    if (fieldPopup.indexOf('popup-ask-ai-btn') === -1) {
+      problems.push('в попапе месторождения SODIR нет кнопки «Спросить у AI-ассистента»');
+    }
     fieldLayer.fire('click');
     if (title.textContent.indexOf('Fray') === -1) {
       problems.push('клик по полигону месторождения не открыл карточку: ' + JSON.stringify(title.textContent));
@@ -920,6 +963,13 @@ setTimeout(async () => {
     }
   }
 
+  // Внешние ссылки FactMaps убраны из всех попапов карты.
+  const factMapsFound = [...built.polygons, ...built.circleMarkers, ...built.polylines]
+    .some((layer) => /FactMaps/i.test(popupContent(layer)));
+  if (factMapsFound) {
+    problems.push('в попапах карты осталась ссылка FactMaps');
+  }
+
   if (/ERROR:/.test(text)) {
     problems.push('инициализация карты завершилась ошибкой: ' + text);
   }
@@ -944,5 +994,3 @@ setTimeout(async () => {
   }
   process.exit(0);
 }, 1000);
-
-

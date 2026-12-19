@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#050b13">
   <title>GeoPulse — отчёты по месторождению Volve</title>
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/reports.css">
@@ -36,7 +37,9 @@
     </section>
 
     <section class="card">
-      <h3>Сводка</h3>
+      <h3>
+        Сводка
+      </h3>
       <!-- Скелетон виден только во время запроса; после ответа скрывается (hidden). -->
       <div id="summary-skeleton" class="skeleton-block" aria-hidden="true">
         <div class="skeleton"></div>
@@ -52,7 +55,9 @@
     </section>
 
     <section class="card">
-      <h3>Добыча по месяцам (по месторождению)</h3>
+      <h3>
+        Добыча по месяцам (по месторождению)
+      </h3>
       <div class="chart-wrap">
         <div id="monthlyChart" class="chart-host"></div>
         <div id="monthlyChart-skeleton" class="skeleton" aria-hidden="true"></div>
@@ -67,6 +72,7 @@
 
   <script src="/vendor/echarts.min.js"></script>
   <script src="/common.js"></script>
+  <script src="/ui.js"></script>
   <script src="/reports.js"></script>
   <script src="/nav.js"></script>
 </body>

@@ -78,3 +78,34 @@
   height: 16px;
   max-width: 420px;
 }
+
+@media (max-width: 640px) {
+  .reports {
+    padding: 14px 12px 28px;
+    gap: 14px;
+  }
+
+  .reports .toolbar h2 {
+    font-size: 18px;
+  }
+
+  .reports .actions {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .reports .actions .button {
+    flex: 1 1 auto;
+    text-align: center;
+  }
+
+  .reports .chart-wrap {
+    height: 300px;
+  }
+
+  .summary-table th,
+  .summary-table td {
+    padding: 8px 6px;
+    font-size: 13px;
+  }
+}

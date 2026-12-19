@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#050b13">
   <title>GeoPulse — прогноз добычи Volve</title>
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/forecast.css">
@@ -28,7 +29,10 @@
 
   <main class="forecast">
     <section class="toolbar">
-      <h2>Прогноз добычи</h2>
+      <h2>
+        Прогноз добычи
+        <span class="hybrid-pill">Арпс + ВНФ · CatBoost ONNX</span>
+      </h2>
       <div class="controls">
         <div class="segmented" role="group" aria-label="Область прогноза">
           <button type="button" id="scope-field" class="segmented-btn active">По месторождению</button>
@@ -43,7 +47,9 @@
     </section>
 
     <section class="card">
-      <h3>Динамика добычи и кривые падения</h3>
+      <h3>
+        Динамика добычи и кривые падения
+      </h3>
       <p id="forecast-note" class="chart-note"></p>
       <div class="chart-wrap">
         <div id="forecastChart" class="chart-host"></div>
@@ -74,7 +80,9 @@
     </section>
 
     <section class="card">
-      <h3>Характеристика вытеснения (ВНФ)</h3>
+      <h3>
+        Характеристика вытеснения (ВНФ)
+      </h3>
       <p id="wor-note" class="chart-note">
         Полулогарифмический график: ВНФ = Q<sub>воды</sub>/Q<sub>нефти</sub> от накопленной нефти
         (метод Назарова–Сипачёва) на всей истории разработки — от начала добычи до экономического
@@ -110,7 +118,9 @@
     </section>
 
     <section class="card">
-      <h3>Промысловые показатели</h3>
+      <h3>
+        Промысловые показатели
+      </h3>
       <div id="forecast-metrics" class="metric-grid" hidden></div>
       <p id="metrics-empty" class="chart-note" hidden>Показатели недоступны для выбранного режима.</p>
     </section>
@@ -123,7 +133,9 @@
 
     <!-- Статичный блок-описание: текст не зависит от ответов API. -->
     <section class="card plan">
-      <h3>Как работает прогноз</h3>
+      <h3>
+        Как работает прогноз
+      </h3>
       <p>
         <strong>Промышленный гибрид.</strong> Эталонный расчёт — детерминированные кривые падения
         Арпса (DCA) и характеристика вытеснения по водонефтяному фактору (ВНФ, метод
@@ -162,6 +174,7 @@
 
   <script src="/vendor/echarts.min.js"></script>
   <script src="/common.js"></script>
+  <script src="/ui.js"></script>
   <script src="/forecast.js"></script>
   <script src="/nav.js"></script>
 </body>
