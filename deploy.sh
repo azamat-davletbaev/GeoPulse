@@ -9,7 +9,7 @@
 #         sudo -u deploy IMAGE_TAG=latest bash /opt/geopulse/deploy.sh
 #
 # Порядок шагов:
-#   1. предусловия (docker, compose-файл, .env);
+#   1. предусловия (docker, compose-файл, .env) + df -h / до деплоя;
 #   2. обновление DOCKER_TAG в .env на переданный IMAGE_TAG;
 #   3. git fetch + reset --hard origin main (рабочее дерево приводится к origin;
 #      случайные локальные правки отслеживаемых файлов отбрасываются, а .env,
@@ -21,7 +21,10 @@
 #   7. ожидание Kafka + идемпотентное создание топиков;
 #   8. docker compose up -d --remove-orphans;
 #   9. health-check GET /health через обратный прокси до 60 с, проверка статусов;
-#  10. успех: docker image prune -f (только висячие образы) + сводка;
+#  10. успех: df -h /, docker image prune -af --filter "until=24h" (dangling и
+#      неиспользуемые образы старше 24 ч), docker builder prune -af
+#      --filter "until=24h" (build cache старше 24 ч), df -h / + сводка;
+#      именные тома НЕ трогаются: `docker volume prune` здесь ЗАПРЕЩЁН;
 #      провал: старые образы НЕ удаляются, печатается команда откатa, exit 1.
 #
 # Повторный запуск безопасен: pull/up идемпотентны, топики создаются с
@@ -56,6 +59,13 @@ CORE_CONTAINERS=(
 log()  { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
 warn() { printf '\033[1;33m[ВНИМАНИЕ] %s\033[0m\n' "$*"; }
 die()  { printf '\033[1;31m[ОШИБКА] %s\033[0m\n' "$*" >&2; exit 1; }
+
+# Диагностика диска: печатается до и после деплоя, чтобы переполнение было
+# видно в логах CI/CD и при ручном запуске.
+disk_report() {
+  log "Диск ($1): df -h /"
+  df -h / || warn "df -h / завершился с ошибкой (не критично)"
+}
 
 # Значение переменной из .env без source (в .env могут быть пробелы и #).
 env_get() {
@@ -96,6 +106,7 @@ trap on_exit EXIT
 # ----------------------------------------------------------------------------
 log "1/10 Предусловия"
 cd "$DEPLOY_DIR" || die "каталог ${DEPLOY_DIR} не найден"
+disk_report "до деплоя"
 [ -f "$COMPOSE_FILE" ] || die "не найден ${DEPLOY_DIR}/${COMPOSE_FILE}"
 [ -f .env ] || die "не найден ${DEPLOY_DIR}/.env — заполните секреты (см. .env.example)"
 [ -d .git ] || die "${DEPLOY_DIR} — не git-репозиторий (нужен клон GeoPulse)"
@@ -421,10 +432,21 @@ if [ "$BAD" -ne 0 ]; then
 fi
 
 # ----------------------------------------------------------------------------
-# 10. Успех: удаляем только висячие образы (старые теги остаются для отката).
+# 10. Успех: очистка образов и build cache старше 24 ч.
+#
+# Удаляем ТОЛЬКО образы (dangling и неиспользуемые) и build cache старше 24 ч.
+# Именные тома (pgdata, chdata, qdrantdata, embeddings_data, kafkadata, caddy_*)
+# НЕ трогаем: `docker volume prune` здесь ЗАПРЕЩЁН — иначе потеряются данные
+# postgres/clickhouse/qdrant/embeddings. --filter until=24h оставляет свежие
+# образы для быстрого отката; при провале деплоя шаг не выполняется.
 # ----------------------------------------------------------------------------
-log "10/10 Очистка висячих образов"
-docker image prune -f || warn "docker image prune завершился с ошибкой (не критично)"
+log "10/10 Очистка образов и build cache (тома не затрагиваются)"
+disk_report "после деплоя (до очистки)"
+docker image prune -af --filter "until=24h" \
+  || warn "docker image prune завершился с ошибкой (не критично)"
+docker builder prune -af --filter "until=24h" \
+  || warn "docker builder prune завершился с ошибкой (не критично)"
+disk_report "после очистки"
 
 # ----------------------------------------------------------------------------
 # Итоговая сводка.

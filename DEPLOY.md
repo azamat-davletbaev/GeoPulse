@@ -259,7 +259,9 @@ docker exec -i geopulse-postgres pg_restore -U geopulse -d geopulse_core --clean
 отбрасываются; `.env`, `data/` и docker-тома не затрагиваются) → `docker compose pull` →
 подъём postgres/kafka/clickhouse и ожидание готовности → миграции EF Core →
 создание топиков Kafka → `docker compose up -d --remove-orphans` →
-health-check `GET /health` (до 60 с) → `docker image prune -f` и сводка.
+health-check `GET /health` (до 60 с) → `df -h /` до/после, очистка неиспользуемых
+образов и build cache старше 24 ч (`docker image prune -af --filter "until=24h"`,
+`docker builder prune -af --filter "until=24h"`; именные тома не затрагиваются) и сводка.
 При провале health-check скрипт завершается с кодом 1, печатает команду откатa
 и **не удаляет старые образы**.
 

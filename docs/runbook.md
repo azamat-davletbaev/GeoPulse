@@ -119,13 +119,17 @@ $COMPOSE exec -T postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c 'select 
 
 ```bash
 export IMAGE_TAG="<короткий SHA>"
+# df -h / до деплоя; пост-деплойная диагностика печатается через trap EXIT
+print_disk() { echo "=== df -h / ($1) ==="; df -h / || true; }
+trap 'print_disk "после деплоя"' EXIT
+print_disk "до деплоя"
 cd /opt/geopulse
 git fetch origin main
 git reset --hard origin/main   # отбрасывает случайные локальные правки tracked-файлов
 bash ./deploy.sh
 ```
 
-Секреты репозитория: `SSH_HOST`, `SSH_USER`, `SSH_PRIVATE_KEY` (порт в workflow жёстко `22`, таймаут 20 минут, `script_stop: true`).
+`df -h /` печатается в логе job'а до и после деплоя (пост-деплой — через `trap ... EXIT`, поэтому выводится и при падении `deploy.sh`). Секреты репозитория: `SSH_HOST`, `SSH_USER`, `SSH_PRIVATE_KEY` (порт в workflow жёстко `22`, таймаут 20 минут, `script_stop: true`).
 
 Тот же workflow на каждый push/PR в `main` сначала собирает solution, гоняет `dotnet test` и проверку фронтенда (`node tests/frontend/webapp-check.js mixed` и `... empty`). На PR пайплайн на этом останавливается: jobs `build-and-push` и `deploy` ограничены условием `github.event_name != 'pull_request'`.
 
@@ -133,7 +137,7 @@ bash ./deploy.sh
 
 | Шаг | Действие |
 | --- | --- |
-| 1 | Предусловия: каталог `${DEPLOY_DIR:-/opt/geopulse}`, наличие `docker-compose.prod.yml`, `.env`, `.git`, `docker` и `docker compose`, непустой `DOMAIN` в `.env` |
+| 1 | Предусловия: каталог `${DEPLOY_DIR:-/opt/geopulse}`, наличие `docker-compose.prod.yml`, `.env`, `.git`, `docker` и `docker compose`, непустой `DOMAIN` в `.env`; печатает `df -h /` до деплоя |
 | 2 | Нормализует `IMAGE_TAG` (40-символьный SHA → 7 символов) и записывает в `.env` как `DOCKER_TAG`; предыдущее значение запоминает для отката |
 | 3 | `git fetch origin main` + `git reset --hard origin/main`: рабочее дерево приводится к origin, случайные локальные правки отслеживаемых файлов отбрасываются (деплой не ломают); `.env`, `data/` и docker-тома не отслеживаются и не затрагиваются |
 | 4 | `docker compose pull` — тянет образы нового тега |
@@ -142,7 +146,7 @@ bash ./deploy.sh
 | 7 | Идемпотентно создаёт топики `production-daily`, `production-daily-dlq`, `sodir-ingest`, `sodir-ingest-dlq` (`--if-not-exists`, `--partitions 3`, `--replication-factor 1`) и печатает список топиков |
 | 8 | `docker compose up -d --remove-orphans` — поднимает/пересоздаёт сервисы на новом теге |
 | 9 | Health-check `GET /health` до 60 с (30 попыток по 2 с): сначала через `caddy wget http://webapi:5146/health`, при неудаче — временный контейнер `curlimages/curl` в сети `geopulse-webapi`. Затем проверяет, что все 8 контейнеров `healthy`/`running` |
-| 10 | `docker image prune -f` (только висячие образы; старые теги остаются для отката) и печатает сводку: SHA, коммит, тег, предыдущий тег, домен, статусы контейнеров |
+| 10 | Печатает `df -h /`, удаляет неиспользуемые образы и build cache старше 24 ч (`docker image prune -af --filter "until=24h"` и `docker builder prune -af --filter "until=24h"`), снова печатает `df -h /` и сводку: SHA, коммит, тег, предыдущий тег, домен, статусы контейнеров. Именные тома **не затрагиваются**: `docker volume prune` не выполняется |
 
 Повторный запуск безопасен: `pull`/`up` идемпотентны, топики создаются с `--if-not-exists`, миграции пропускаются, если уже применены.
 
@@ -159,7 +163,7 @@ sudo -u deploy IMAGE_TAG=latest bash deploy.sh     # или IMAGE_TAG=<коро�
 
 ### 2.4 Как откатиться
 
-Старые образы **не удаляются** (шаг 10 чистит только висячие), поэтому откат — это смена тега в `.env` и повторный `up`. Именно эту последовательность печатает `deploy.sh` при любом ненулевом коде возврата (`rollback_hint`):
+Шаг 10 удаляет только неиспользуемые образы старше 24 ч, поэтому предыдущий тег обычно остаётся локально и откат — это смена тега в `.env` и повторный `up`. Если образ старше 24 ч уже удалён, `docker compose pull` снова подтянет его из ghcr. При **провале** деплоя шаг 10 не выполняется вовсе — старые образы остаются на месте. Именно последовательность ниже печатает `deploy.sh` при любом ненулевом коде возврата (`rollback_hint`):
 
 ```bash
 cd /opt/geopulse
@@ -326,7 +330,7 @@ docker stats --no-stream
 sudo du -sh /var/lib/docker/volumes/geopulse_*
 ```
 
-Ориентиры: при свободном месте меньше ~3 ГБ — `docker image prune -f` и разбор `docker system df -v`; рост `geopulse_chdata` — это суточные строки ClickHouse, рост `geopulse_pgdata` — `daily_production`, `well_trajectories` и индексы.
+Ориентиры: при свободном месте меньше ~3 ГБ — разбор `docker system df -v`; безопасная ручная очистка — `docker image prune -af --filter "until=24h"` и `docker builder prune -af --filter "until=24h"`. **`docker volume prune` не запускать никогда** — это удалит данные postgres/clickhouse/qdrant/embeddings. Рост `geopulse_chdata` — это суточные строки ClickHouse, рост `geopulse_pgdata` — `daily_production`, `well_trajectories` и индексы.
 
 ### 5.1 Ротация логов контейнеров
 
@@ -376,9 +380,28 @@ docker inspect -f '{{.Name}} OOMKilled={{.State.OOMKilled}} restarts={{.RestartC
 
 `restart: unless-stopped` перезапускает упавший контейнер, поэтому единственный след OOM может остаться только в `OOMKilled`/`RestartCount`.
 
+### 5.3 Инцидент: переполнение диска образами и build cache
+
+**Симптом:** после серии CI/CD-деплоев свободное место на VPS (30 ГБ) дошло до 0%, и контейнеры `postgres` и `caddy` упали в рестарт — stateful-сервисы не смогли писать в тома, edge-прокси перестал обслуживать трафик. Диагностики диска в логах деплоя не было, поэтому переполнение заметили только по упавшим контейнерам.
+
+**Причина:** каждый релиз публикует 4 образа (`webapi`, `consumer`, `chingest`, `ingestion`) с тегами short SHA и `latest`, а сервер тянет их через `docker compose pull`. Старые теги оставались локально; `docker image prune -f` удалял только висячие (dangling) образы, а образ с тегом short SHA таковым не является. За десятки релизов образы и build cache заняли почти весь диск.
+
+**Исправление (автоматизировано в CI/CD):**
+
+1. `deploy.sh` (шаг 10, **после** health-check всех контейнеров) выполняет `docker image prune -af --filter "until=24h"` и `docker builder prune -af --filter "until=24h"`. Свежие образы (моложе 24 ч) остаются для быстрого отката; при провале деплоя очистка не запускается.
+2. Именные тома не затрагиваются: `docker volume prune` **не используется**. Тома `geopulse_pgdata` (Postgres), `geopulse_chdata` (ClickHouse), `geopulse_qdrantdata` (Qdrant), `geopulse_embeddings_data` (веса эмбеддера), `geopulse_kafkadata` и `geopulse_caddy_*` остаются нетронутыми.
+3. `df -h /` печатается до и после деплоя: в `deploy.sh` (шаги 1 и 10) и в job `deploy` workflow `pipeline.yml` (пост-деплой — через `trap ... EXIT`, поэтому выводится и при падении). Заполнение диска теперь видно в логах каждого релиза.
+
+Ручная проверка после деплоя: `docker system df` — размер образов и build cache должен оставаться ограниченным, а `df -h /` — показывать свободное место.
+
 ## 6. Нагрузочная проверка (запланировано)
 
 Раздел зарезервирован: замеры ещё не проводились, таблица фиксирует план сценариев.
+
+> Исполняемый сценарий из пяти этапов (OLTP/OLAP/отчёты, прогноз, Kafka-трейсинг,
+> RAG/rate limiter и chaos с остановкой ClickHouse), k6-скрипт и чек-лист скриншотов:
+> [load-chaos-testing.md](load-chaos-testing.md) и
+> [scripts/loadtest/k6-geopulse.js](../scripts/loadtest/k6-geopulse.js).
 
 | Сценарий | Что проверяем | Как | Статус |
 | --- | --- | --- | --- |
@@ -394,7 +417,8 @@ docker inspect -f '{{.Name}} OOMKilled={{.State.OOMKilled}} restarts={{.RestartC
 3. **Восстановление ClickHouse — переигрывание Kafka.** Отдельного бэкапа ClickHouse нет: суточные строки переигрываются из топика `production-daily` (консьюмеры идемпотентны), помесячная аналитика считается на лету. Сценарий применим, пока данные Kafka не потеряны (том `kafkadata`).
 4. **Тома Kafka сохраняются.** Данные брокера живут в именованном томе `kafkadata` (объявлен в `volumes:` `docker-compose.prod.yml`), поэтому пересоздание контейнера `kafka` не теряет топики и офсеты.
 5. **Порт SSH — 22.** Job `deploy` в `pipeline.yml` использует порт `22` жёстко; `SSH_PORT` (по умолчанию 22) в `bootstrap-server.sh` влияет только на подготовку сервера (UFW и первый SSH-тест). CI-деплой предполагает SSH на 22.
-6. **Мониторинг.** Внешнего uptime-мониторинга и алертов (по `/health`, размеру DLQ, диску) нет — проверки выполняются только внутри `deploy.sh` в момент релиза. Ручной контроль — команды разделов 1 и 5.
+6. **Мониторинг.** Внешнего uptime-мониторинга и алертов (по `/health`, размеру DLQ, диску) нет — проверки выполняются только внутри `deploy.sh` в момент релиза, плюс `df -h /` до/после деплоя в логе job'а. Ручной контроль — команды разделов 1 и 5.
 7. **Миграции EF Core — только вперёд.** Откат меняет тег образа, `Down`-миграции не запускаются. Несовместимые изменения схемы откатываются восстановлением из дампа (раздел 4), а не миграцией вниз.
+8. **Очистка Docker — автоматическая и без томов.** Шаг 10 `deploy.sh` после health-check удаляет образы и build cache старше 24 ч (`docker image prune -af --filter "until=24h"`, `docker builder prune -af --filter "until=24h"`). `docker volume prune` запрещён: именные тома с данными Postgres/ClickHouse/Qdrant/embeddings/Kafka не должны затрагиваться никогда.
 
-Последняя сверка с кодом: 2026-12-14
+Последняя сверка с кодом: 2026-12-19

@@ -154,6 +154,9 @@ jobs:
   # --- СЛОЙ РАЗВЁРТЫВАНИЯ: ДЕПЛОЙ НА СЕРВЕР ---
   # Ждёт завершения build-and-push — к этому моменту образы с тегом короткого SHA
   # (и latest) уже лежат в ghcr.io, и сервер может их тянуть.
+  # deploy.sh после health-check чистит неиспользуемые образы и build cache
+  # старше 24 ч (docker image prune -af / docker builder prune -af --filter
+  # "until=24h"). docker volume prune запрещён: именные тома с данными не трогаем.
   deploy:
     name: Deploy to server
     runs-on: ubuntu-24.04
@@ -182,6 +185,14 @@ jobs:
             set -euo pipefail
             # deploy.sh сам нормализует полный SHA к короткому тегу ghcr.
             export IMAGE_TAG="${{ steps.sha.outputs.short }}"
+            # Диагностика диска на каждом деплое. post-deploy печатается через
+            # trap EXIT даже при падении deploy.sh — df -h / попадает в лог job'а.
+            print_disk() {
+              echo "=== df -h / ($1) ==="
+              df -h / || true
+            }
+            trap 'print_disk "после деплоя"' EXIT
+            print_disk "до деплоя"
             cd /opt/geopulse
             # Приводим клон к origin/main, отбрасывая случайные локальные правки
             # отслеживаемых файлов (например, ручную правку docker-compose.prod.yml):
