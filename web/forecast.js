@@ -997,6 +997,33 @@
     await load();
   }
 
+  // Поддержка перехода с кнопки «Открыть прогноз» из AI-чата: /forecast.html?wellId=3.
+  // Без параметра остаётся прогноз по месторождению (поведение по умолчанию).
+  function applyQueryParams() {
+    let wellId = null;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const raw = params.get('wellId');
+      if (raw !== null && /^\d+$/.test(raw)) {
+        wellId = Number(raw);
+      }
+    } catch (error) {
+      wellId = null;
+    }
+    if (wellId === null || !wells.some((well) => Number(well.wellId) === wellId)) {
+      return;
+    }
+    const select = document.getElementById('well-select');
+    if (select === null) {
+      return;
+    }
+    select.value = String(wellId);
+    currentScope = 'well';
+    document.getElementById('scope-field').classList.toggle('active', false);
+    document.getElementById('scope-well').classList.toggle('active', true);
+    select.hidden = false;
+  }
+
   async function init() {
     hideError();
     try {
@@ -1014,6 +1041,7 @@
 
     populateWells();
     wireControls();
+    applyQueryParams();
     await load();
   }
 

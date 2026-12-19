@@ -116,7 +116,7 @@ public sealed class DocumentsAskOneCIntentRoutingTests
     }
 
     [Fact]
-    public async Task Ask_WithoutOneCIntent_KeepsAllToolsAndFullContext()
+    public async Task Ask_WithoutOneCIntent_KeepsDefaultCoreToolsAndFullContext()
     {
         var search = new RecordingSearchService(BuildSources(5));
         var chat = new CapturingChatClient();
@@ -141,7 +141,22 @@ public sealed class DocumentsAskOneCIntentRoutingTests
 
             Assert.NotNull(chat.LastOptions);
             var tools = Assert.IsAssignableFrom<IList<AITool>>(chat.LastOptions!.Tools);
-            Assert.Equal(GeopulseToolSet.ToolNames.Count, tools.Count);
+            var toolNames = tools
+                .OfType<AIFunction>()
+                .Select(function => function.Name)
+                .OrderBy(name => name, StringComparer.Ordinal)
+                .ToList();
+            Assert.Equal(
+                new[]
+                {
+                    "get_production_forecast",
+                    "get_production_metrics",
+                    "get_well_trajectory_summary",
+                    "get_wells_by_field",
+                    "list_volve_wells"
+                },
+                toolNames);
+            Assert.InRange(tools.Count, 1, 6);
             Assert.True(chat.LastOptions.MaxOutputTokens >= 2048);
             // Вне 1C-интента размышления модели не отключаются.
             Assert.Null(chat.LastOptions.Reasoning);

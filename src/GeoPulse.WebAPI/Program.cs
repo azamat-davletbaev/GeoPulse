@@ -110,6 +110,7 @@ builder.Services.AddScoped<ForecastService>();
 builder.Services.AddSingleton<ISodirProductionReader, SodirProductionReader>();
 builder.Services.AddSingleton<ISodirWellboreReader, SodirWellboreReader>();
 builder.Services.AddSingleton<ISodirLicenceReader, SodirLicenceReader>();
+builder.Services.AddSingleton<ISodirCatalogReader, SodirCatalogReader>();
 builder.Services.AddSingleton<IProductionMetricsService, ProductionMetricsService>();
 builder.Services.AddSingleton<IProductionForecastService, ProductionForecastService>();
 builder.Services.AddGeoPulseMcp(builder.Configuration);

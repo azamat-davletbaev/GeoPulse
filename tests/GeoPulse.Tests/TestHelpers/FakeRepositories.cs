@@ -213,3 +213,41 @@ internal sealed class FakeSodirLicenceReader : ISodirLicenceReader
         return Task.FromResult(match);
     }
 }
+
+/// <summary>In-memory подмена ISodirCatalogReader: агрегаты по месторождениям/лицензиям для MCP-тестов.</summary>
+internal sealed class FakeSodirCatalogReader : ISodirCatalogReader
+{
+    private static readonly SodirFieldsSummary EmptyFields = new(
+        0,
+        new Dictionary<string, int>(),
+        0,
+        0,
+        0,
+        Array.Empty<SodirFieldSummaryItem>());
+
+    private static readonly SodirLicencesSummary EmptyLicences = new(
+        0,
+        0,
+        0,
+        new Dictionary<string, int>(),
+        Array.Empty<SodirLicenceOperatorCount>(),
+        Array.Empty<SodirLicenceOperatorCount>(),
+        Array.Empty<SodirLicenceSummaryItem>());
+
+    private readonly SodirFieldsSummary _fields;
+    private readonly SodirLicencesSummary _licences;
+
+    public FakeSodirCatalogReader(
+        SodirFieldsSummary? fields = null,
+        SodirLicencesSummary? licences = null)
+    {
+        _fields = fields ?? EmptyFields;
+        _licences = licences ?? EmptyLicences;
+    }
+
+    public Task<SodirFieldsSummary> GetFieldsSummaryAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult(_fields);
+
+    public Task<SodirLicencesSummary> GetLicencesSummaryAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult(_licences);
+}

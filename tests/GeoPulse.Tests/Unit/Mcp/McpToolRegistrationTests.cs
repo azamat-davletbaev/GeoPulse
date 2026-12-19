@@ -4,7 +4,7 @@ using ModelContextProtocol.Server;
 
 namespace GeoPulse.Tests.Unit.Mcp;
 
-/// <summary>Регистрация MCP-инструментов: 9 AIFunction и 9 McpServerTool с ожидаемыми именами.</summary>
+/// <summary>Регистрация MCP-инструментов: 14 AIFunction и 14 McpServerTool с ожидаемыми именами.</summary>
 public sealed class McpToolRegistrationTests
 {
     private sealed class StubMetrics : IProductionMetricsService
@@ -31,6 +31,7 @@ public sealed class McpToolRegistrationTests
         services.AddLogging();
         services.AddScoped<IWellRepository>(_ => new FakeWellRepository());
         services.AddScoped<ISodirWellboreRepository>(_ => new FakeSodirWellboreRepository());
+        services.AddSingleton<ISodirCatalogReader>(_ => new FakeSodirCatalogReader());
         services.AddSingleton<IProductionMetricsService, StubMetrics>();
         services.AddSingleton<IProductionForecastService, StubForecast>();
         services.AddGeoPulseMcp(new ConfigurationBuilder().Build());
@@ -44,14 +45,19 @@ public sealed class McpToolRegistrationTests
 
         var toolSet = provider.GetRequiredService<GeopulseToolSet>();
 
-        Assert.Equal(9, GeopulseToolSet.ToolCount);
+        Assert.Equal(14, GeopulseToolSet.ToolCount);
         Assert.Equal(GeopulseToolSet.ToolCount, toolSet.Functions.Count);
         Assert.Equal(
             GeopulseToolSet.ToolNames.OrderBy(name => name),
             toolSet.Functions.Select(function => function.Name).OrderBy(name => name));
-        Assert.Equal(9, provider.GetServices<AIFunction>().Count());
+        Assert.Equal(14, provider.GetServices<AIFunction>().Count());
         Assert.Contains("get_wellbore_info", GeopulseToolSet.ToolNames);
         Assert.Contains("get_licence_info", GeopulseToolSet.ToolNames);
+        Assert.Contains("get_sodir_fields_summary", GeopulseToolSet.ToolNames);
+        Assert.Contains("get_sodir_licences_summary", GeopulseToolSet.ToolNames);
+        Assert.Contains("list_volve_wells", GeopulseToolSet.ToolNames);
+        Assert.Contains("get_well_trajectory_summary", GeopulseToolSet.ToolNames);
+        Assert.Contains("generate_production_report", GeopulseToolSet.ToolNames);
         Assert.Contains("create_1c_issue_request", GeopulseToolSet.ToolNames);
         Assert.Contains("create_1c_purchase_request", GeopulseToolSet.ToolNames);
     }
@@ -63,11 +69,11 @@ public sealed class McpToolRegistrationTests
 
         var tools = provider.GetServices<McpServerTool>().ToList();
 
-        Assert.Equal(9, tools.Count);
+        Assert.Equal(14, tools.Count);
     }
 
     [Fact]
-    public void AddGeoPulseMcp_MarksFirstSevenReadOnlyAndCreateToolsNot()
+    public void AddGeoPulseMcp_MarksFirstTwelveReadOnlyAndCreateToolsNot()
     {
         using var provider = BuildProvider();
 
@@ -75,15 +81,15 @@ public sealed class McpToolRegistrationTests
 
         for (var index = 0; index < toolSet.Tools.Count; index++)
         {
-            var expectedReadOnly = index < 7;
+            var expectedReadOnly = index < 12;
             var actualReadOnly = toolSet.Tools[index].ProtocolTool.Annotations?.ReadOnlyHint ?? false;
             Assert.Equal(expectedReadOnly, actualReadOnly);
         }
 
-        Assert.Equal("create_1c_issue_request", toolSet.Tools[7].ProtocolTool.Name);
-        Assert.False(toolSet.Tools[7].ProtocolTool.Annotations?.ReadOnlyHint ?? false);
-        Assert.Equal("create_1c_purchase_request", toolSet.Tools[8].ProtocolTool.Name);
-        Assert.False(toolSet.Tools[8].ProtocolTool.Annotations?.ReadOnlyHint ?? false);
+        Assert.Equal("create_1c_issue_request", toolSet.Tools[12].ProtocolTool.Name);
+        Assert.False(toolSet.Tools[12].ProtocolTool.Annotations?.ReadOnlyHint ?? false);
+        Assert.Equal("create_1c_purchase_request", toolSet.Tools[13].ProtocolTool.Name);
+        Assert.False(toolSet.Tools[13].ProtocolTool.Annotations?.ReadOnlyHint ?? false);
     }
 
     [Fact]

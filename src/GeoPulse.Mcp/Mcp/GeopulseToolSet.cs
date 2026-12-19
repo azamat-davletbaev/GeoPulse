@@ -14,13 +14,14 @@ namespace GeoPulse.Mcp.Mcp
     public sealed class GeopulseToolSet
     {
         /// <summary>
-        /// Число регистрируемых инструментов (GeoPulse чтение x5: месторождение, добыча, прогноз,
-        /// ствол, лицензия + 1C чтение x2 + 1C черновики x2).
+        /// Число регистрируемых инструментов (GeoPulse чтение x10: месторождение, добыча, прогноз,
+        /// ствол, лицензия, каталог месторождений/лицензий, список скважин, траектория, отчёт
+        /// + 1C чтение x2 + 1C черновики x2).
         /// </summary>
-        public const int ToolCount = 9;
+        public const int ToolCount = 14;
 
-        /// <summary>Число read-only инструментов (первые семь; create-инструменты не read-only).</summary>
-        private const int ReadOnlyToolCount = 7;
+        /// <summary>Число read-only инструментов (первые двенадцать; create-инструменты не read-only).</summary>
+        private const int ReadOnlyToolCount = 12;
 
         /// <summary>Имена инструментов (совпадают с MCP tool name).</summary>
         public static readonly IReadOnlyList<string> ToolNames =
@@ -32,6 +33,11 @@ namespace GeoPulse.Mcp.Mcp
             "get_1c_maintenance_orders",
             "get_wellbore_info",
             "get_licence_info",
+            "get_sodir_fields_summary",
+            "get_sodir_licences_summary",
+            "list_volve_wells",
+            "get_well_trajectory_summary",
+            "generate_production_report",
             "create_1c_issue_request",
             "create_1c_purchase_request"
         ];
@@ -42,6 +48,8 @@ namespace GeoPulse.Mcp.Mcp
             GeopulseProductionTools production,
             GeopulseForecastTools forecast,
             GeopulseObjectTools objects,
+            GeopulseCatalogTools catalog,
+            GeopulseReportTools reports,
             OneCTools oneC)
         {
             Functions = new[]
@@ -60,13 +68,23 @@ namespace GeoPulse.Mcp.Mcp
                     "Detailed SODIR wellbore card: field, licence, operator, status, depths and formation tops."),
                 CreateFunction(objects, nameof(GeopulseObjectTools.GetLicenceInfoAsync), ToolNames[6],
                     "Detailed SODIR production licence card: status, dates, operator and linked fields/wellbores."),
-                CreateFunction(oneC, nameof(OneCTools.Create1CIssueRequestAsync), ToolNames[7],
+                CreateFunction(catalog, nameof(GeopulseCatalogTools.GetSodirFieldsSummaryAsync), ToolNames[7],
+                    "SODIR field catalog summary: total, main-area breakdown, producing/shut-in and top fields."),
+                CreateFunction(catalog, nameof(GeopulseCatalogTools.GetSodirLicencesSummaryAsync), ToolNames[8],
+                    "SODIR licence catalog summary: total/active, main-area breakdown, top operators and licence list."),
+                CreateFunction(wells, nameof(GeopulseWellTools.ListVolveWellsAsync), ToolNames[9],
+                    "List all Volve wells with wellId, NPD wellbore code, name, type OP/WI and status."),
+                CreateFunction(wells, nameof(GeopulseWellTools.GetWellTrajectorySummaryAsync), ToolNames[10],
+                    "Volve well trajectory summary: max MD/TVD/inclination and surface/bottom-hole coordinates."),
+                CreateFunction(reports, nameof(GeopulseReportTools.GenerateProductionReportAsync), ToolNames[11],
+                    "Build a ready-to-download production report URL (field/well, xlsx/csv) with sheet summary."),
+                CreateFunction(oneC, nameof(OneCTools.Create1CIssueRequestAsync), ToolNames[12],
                     "Create an unposted warehouse issue draft (OrderType=issue) in 1C when stock is available."),
-                CreateFunction(oneC, nameof(OneCTools.Create1CPurchaseRequestAsync), ToolNames[8],
+                CreateFunction(oneC, nameof(OneCTools.Create1CPurchaseRequestAsync), ToolNames[13],
                     "Create an unposted procurement request draft (OrderType=procurement) in 1C when stock is 0.")
             };
 
-            // Первые семь инструментов — read-only (чтение), два create-инструмента — запись
+            // Первые двенадцать инструментов — read-only (чтение), два create-инструмента — запись
             // (создают непроведённые черновики заявок в 1C), поэтому ReadOnly = false.
             Tools = Functions
                 .Select((function, index) => McpServerTool.Create(

@@ -111,4 +111,96 @@ namespace GeoPulse.Mcp.Ports
         IReadOnlyList<string> Fields,
         IReadOnlyList<string> Discoveries,
         IReadOnlyList<string> SampleWellbores);
+
+    /// <summary>
+    /// Сводная строка по месторождению SODIR (<c>sodir_fields</c>) для каталогового инструмента
+    /// <c>get_sodir_fields_summary</c>.
+    /// </summary>
+    public sealed record SodirFieldSummaryItem(
+        int NpdidField,
+        string FieldName,
+        string? MainArea,
+        string? CurrentActivityStatus,
+        string? Operator,
+        string? HcType);
+
+    /// <summary>
+    /// Агрегат по каталогу месторождений SODIR: всего, разбивка по районам, producing/shut-in
+    /// и выборка месторождений (не более 15).
+    /// </summary>
+    public sealed record SodirFieldsSummary(
+        int TotalCount,
+        IReadOnlyDictionary<string, int> ByMainArea,
+        int ProducingCount,
+        int ShutInCount,
+        int OtherStatusCount,
+        IReadOnlyList<SodirFieldSummaryItem> TopFields);
+
+    /// <summary>Оператор и число лицензий в выборке <c>get_sodir_licences_summary</c>.</summary>
+    public sealed record SodirLicenceOperatorCount(string Operator, int LicenceCount);
+
+    /// <summary>Компактная строка лицензии SODIR для каталогового инструмента.</summary>
+    public sealed record SodirLicenceSummaryItem(
+        int NpdidLicence,
+        string Name,
+        string? Status,
+        string? MainArea,
+        string? PhaseCurrent,
+        string? Operator);
+
+    /// <summary>
+    /// Агрегат по каталогу лицензий SODIR: всего/активных, разбивка по районам,
+    /// топ операторов и компактный список лицензий (не более 15).
+    /// </summary>
+    public sealed record SodirLicencesSummary(
+        int TotalCount,
+        int ActiveCount,
+        int InactiveCount,
+        IReadOnlyDictionary<string, int> ByMainArea,
+        IReadOnlyList<SodirLicenceOperatorCount> TopOperators,
+        IReadOnlyList<SodirLicenceOperatorCount> TopActiveOperators,
+        IReadOnlyList<SodirLicenceSummaryItem> Licences);
+
+    /// <summary>Строка каталога скважин Volve (<c>wells</c>) для инструмента <c>list_volve_wells</c>.</summary>
+    public sealed record VolveWellSummary(
+        int WellId,
+        int NpdWellBoreCode,
+        string Name,
+        string Field,
+        string Type,
+        string Status);
+
+    /// <summary>Координата точки траектории в WGS84 (градусы).</summary>
+    public sealed record TrajectoryCoordinate(double Latitude, double Longitude);
+
+    /// <summary>
+    /// Сводка траектории ствола: число замеров, максимумы MD/TVD/инклинометра и координаты
+    /// устья (первая точка) и забоя (последняя точка по MD).
+    /// </summary>
+    public sealed record WellTrajectorySummary(
+        int WellId,
+        int NpdWellBoreCode,
+        string WellName,
+        string? Field,
+        int PointCount,
+        double? MaxMd,
+        double? MaxTvd,
+        double? MaxInclination,
+        TrajectoryCoordinate? Surface,
+        TrajectoryCoordinate? Bottom,
+        string? MapTarget = null,
+        string? ForecastTarget = null);
+
+    /// <summary>
+    /// Готовая ссылка на отчёт <c>/api/Reports/...</c> с кратким описанием листов/формата
+    /// для инструмента <c>generate_production_report</c>.
+    /// </summary>
+    public sealed record ProductionReportLink(
+        string Scope,
+        int? NpdWellBoreCode,
+        string Format,
+        string Url,
+        string Label,
+        IReadOnlyList<string> Sheets,
+        string Summary);
 }

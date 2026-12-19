@@ -2622,6 +2622,192 @@
     }
   }
 
+  // ------------------------------------------------------------------
+  // Структурированные UI-действия ответа AI (скачать отчёт, показать на карте,
+  // открыть прогноз). Приходят в response.actions; дополнительно поддерживаются
+  // action-маркеры в тексте ответа для обратной совместимости.
+  // ------------------------------------------------------------------
+
+  const CHAT_ACTION_TYPES = new Set(['download', 'map', 'forecast']);
+  const CHAT_ACTION_MARKER = /\[\[action:(download|map|forecast)\|([^|\]]+)(?:\|([^\]]+))?\]\]/gi;
+  const CHAT_REPORT_URL = /\/api\/Reports\/(?:monthly\.xlsx|monthly\.csv|wells\/\d+\.xlsx)/gi;
+
+  function compactActions(actions) {
+    if (!Array.isArray(actions)) {
+      return null;
+    }
+    const compact = [];
+    for (const action of actions) {
+      if (!action || typeof action !== 'object') {
+        continue;
+      }
+      const type = typeof action.type === 'string' ? action.type : '';
+      const label = typeof action.label === 'string' ? action.label.trim() : '';
+      if (!CHAT_ACTION_TYPES.has(type) || label.length === 0) {
+        continue;
+      }
+      const url = typeof action.url === 'string' ? action.url.trim() : '';
+      const target = typeof action.target === 'string' ? action.target.trim() : '';
+      if (type === 'download') {
+        if (!url.startsWith('/api/Reports/')) {
+          continue;
+        }
+        compact.push({ type, label, url });
+      } else {
+        if (target.length === 0) {
+          continue;
+        }
+        compact.push({ type, label, target });
+      }
+    }
+    return compact.length > 0 ? compact : null;
+  }
+
+  function mergeActions(first, second) {
+    const merged = [];
+    const seen = new Set();
+    for (const list of [first, second]) {
+      if (!Array.isArray(list)) {
+        continue;
+      }
+      for (const action of list) {
+        if (!action || typeof action !== 'object') {
+          continue;
+        }
+        const key = `${action.type}|${action.url || action.target || ''}|${action.label || ''}`;
+        if (seen.has(key)) {
+          continue;
+        }
+        seen.add(key);
+        merged.push(action);
+      }
+    }
+    return merged.length > 0 ? merged : null;
+  }
+
+  function defaultDownloadLabel(url) {
+    return /\.csv$/i.test(url) ? 'Скачать CSV (.csv)' : 'Скачать Excel (.xlsx)';
+  }
+
+  function extractActionsFromText(text) {
+    const source = typeof text === 'string' ? text : '';
+    if (source.length === 0) {
+      return { text: '', actions: null };
+    }
+    const actions = [];
+    const seen = new Set();
+    const add = (action) => {
+      if (!action) {
+        return;
+      }
+      const key = `${action.type}|${action.url || action.target || ''}|${action.label}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        actions.push(action);
+      }
+    };
+
+    CHAT_ACTION_MARKER.lastIndex = 0;
+    let match;
+    while ((match = CHAT_ACTION_MARKER.exec(source)) !== null) {
+      const type = match[1].toLowerCase();
+      const value = match[2].trim();
+      const label = (match[3] || '').trim();
+      if (type === 'download') {
+        if (value.startsWith('/api/Reports/')) {
+          add({ type, label: label || defaultDownloadLabel(value), url: value });
+        }
+      } else if (value.length > 0) {
+        const fallback = type === 'map' ? 'Показать на карте' : 'Открыть прогноз';
+        add({ type, label: label || fallback, target: value });
+      }
+    }
+
+    const cleaned = source.replace(CHAT_ACTION_MARKER, '').replace(/\n{3,}/g, '\n\n').trim();
+    CHAT_REPORT_URL.lastIndex = 0;
+    while ((match = CHAT_REPORT_URL.exec(cleaned)) !== null) {
+      const url = match[0];
+      add({ type: 'download', label: defaultDownloadLabel(url), url });
+    }
+
+    const compact = compactActions(actions);
+    return { text: cleaned, actions: compact };
+  }
+
+  function openForecastAction(target) {
+    const value = String(target || '').trim();
+    if (/^\d+$/.test(value)) {
+      window.location.href = `/forecast.html?wellId=${encodeURIComponent(value)}`;
+      return;
+    }
+    window.location.href = '/forecast.html';
+  }
+
+  function focusMapAction(target) {
+    const value = String(target || '').trim();
+    if (value.length === 0) {
+      return;
+    }
+    const needle = value.toLowerCase();
+    const fieldEntry = drawerEntries.find((item) =>
+      item.key.toLowerCase() === needle ||
+      (item.name && item.name.toLowerCase() === needle));
+    if (fieldEntry !== undefined) {
+      activateTab('card');
+      openPanel();
+      selectFieldByKey(fieldEntry.key);
+      return;
+    }
+    const well = volveWells.find((item) =>
+      String(item.name || '').toLowerCase() === needle ||
+      String(item.npdWellBoreCode) === value ||
+      String(item.wellId) === value);
+    if (well !== undefined) {
+      activateTab('card');
+      openPanel();
+      selectWell(well);
+      return;
+    }
+    // Объект не найден в уже загруженном каталоге — открываем сайдбар с фильтром.
+    const filter = el('field-drawer-filter');
+    if (filter !== null) {
+      filter.value = value;
+      renderFieldDrawer(value);
+    }
+    setFieldDrawerOpen(true);
+  }
+
+  function appendActions(wrapper, actions) {
+    if (!Array.isArray(actions) || actions.length === 0) {
+      return;
+    }
+    const list = document.createElement('div');
+    list.className = 'chat-actions';
+    for (const action of actions) {
+      let control;
+      if (action.type === 'download') {
+        control = document.createElement('a');
+        control.href = action.url;
+        control.setAttribute('download', '');
+      } else {
+        control = document.createElement('button');
+        control.type = 'button';
+        control.addEventListener('click', () => {
+          if (action.type === 'map') {
+            focusMapAction(action.target);
+          } else if (action.type === 'forecast') {
+            openForecastAction(action.target);
+          }
+        });
+      }
+      control.className = 'chat-action';
+      control.textContent = action.label;
+      list.appendChild(control);
+    }
+    wrapper.appendChild(list);
+    scrollChatToBottom();
+  }
+
   function loadChatHistory() {
     try {
       const raw = sessionStorage.getItem(CHAT_SESSION_KEY);
@@ -2638,6 +2824,7 @@
           role: item.role === 'user' ? 'user' : 'assistant',
           text: typeof item.text === 'string' ? item.text : '',
           sources: Array.isArray(item.sources) ? item.sources : null,
+          actions: Array.isArray(item.actions) ? compactActions(item.actions) : null,
           pending: item.pending === true,
           error: item.error === true
         }));
@@ -2683,11 +2870,18 @@
     wrapper.className = `chat-msg chat-msg-${message.role}`;
     const bubble = document.createElement('div');
     bubble.className = 'chat-bubble';
+    let actions = message.actions;
     if (message.role === 'assistant' && message.pending) {
       bubble.classList.add('chat-error');
       bubble.textContent = CHAT_PENDING_RESTORED_TEXT;
     } else {
-      bubble.textContent = message.text;
+      let text = message.text;
+      if (message.role === 'assistant') {
+        const parsed = extractActionsFromText(text);
+        text = parsed.text;
+        actions = mergeActions(actions, parsed.actions);
+      }
+      bubble.textContent = text;
       if (message.error) {
         bubble.classList.add('chat-error');
       }
@@ -2695,6 +2889,9 @@
     wrapper.appendChild(bubble);
     if (message.role === 'assistant' && Array.isArray(message.sources) && message.sources.length > 0) {
       appendSources(wrapper, message.sources);
+    }
+    if (message.role === 'assistant') {
+      appendActions(wrapper, actions);
     }
     container.appendChild(wrapper);
   }
@@ -2742,7 +2939,13 @@
     // переходе на другую страницу разговор не потерялся.
     chatHistory.push({ role: 'user', text: text });
     appendChatMessage('user', text);
-    const assistantMessage = { role: 'assistant', text: CHAT_PENDING_TEXT, pending: true, sources: null };
+    const assistantMessage = {
+      role: 'assistant',
+      text: CHAT_PENDING_TEXT,
+      pending: true,
+      sources: null,
+      actions: null
+    };
     chatHistory.push(assistantMessage);
     persistChatHistory();
 
@@ -2771,13 +2974,19 @@
       const answer = response && typeof response.answer === 'string' && response.answer.trim().length > 0
         ? response.answer
         : 'Модель не вернула ответ.';
+      const parsedAnswer = extractActionsFromText(answer);
       const sources = response ? compactSources(response.sources) : null;
-      assistant.bubble.textContent = answer;
+      const actions = mergeActions(
+        response ? compactActions(response.actions) : null,
+        parsedAnswer.actions);
+      assistant.bubble.textContent = parsedAnswer.text;
       appendSources(assistant.wrapper, sources);
+      appendActions(assistant.wrapper, actions);
 
-      assistantMessage.text = answer;
+      assistantMessage.text = parsedAnswer.text;
       assistantMessage.pending = false;
       assistantMessage.sources = sources;
+      assistantMessage.actions = actions;
       persistChatHistory();
     } catch (error) {
       assistant.bubble.classList.remove('chat-pending');
@@ -2787,6 +2996,7 @@
       assistantMessage.text = errorText;
       assistantMessage.pending = false;
       assistantMessage.error = true;
+      assistantMessage.actions = null;
       persistChatHistory();
     } finally {
       chatPending = false;
@@ -3191,4 +3401,3 @@
     console.error('Инициализация карты не завершена', error);
   });
 })();
-
