@@ -6,11 +6,12 @@ namespace GeoPulse.Tests.Unit;
 
 /// <summary>
 /// Маршрутизация 1C-интента в POST /api/documents/ask: для вопросов про склад, остатки,
-/// заявки и отказ оборудования промпт сжимается (компактный 1C-системный промпт и 1–2
-/// укороченных чанка Qdrant вместо 5), а в ChatOptions.Tools передаются только
-/// сфокусированные 1C-инструменты + get_wells_by_field (иначе локальная qwen3:8b тонет
-/// в 5 чанках и 7 схемах и отвечает текстом вместо tool_call), при этом MaxOutputTokens
-/// не ниже 2048, чтобы блок &lt;think&gt; не обрезал tool_calls.
+/// заявки и отказ оборудования векторный поиск Qdrant полностью пропускается (embedding
+/// и поиск не вызываются, sources пуст), используется компактный 1C-системный промпт,
+/// а в ChatOptions.Tools передаются только сфокусированные 1C-инструменты +
+/// get_wells_by_field (иначе локальная qwen3:8b тонет в чанках и схемах и отвечает
+/// текстом вместо tool_call), при этом MaxOutputTokens не ниже 2048, чтобы блок
+/// &lt;think&gt; не обрезал tool_calls.
 /// </summary>
 public sealed class DocumentsAskOneCIntentRoutingTests
 {
@@ -40,7 +41,7 @@ public sealed class DocumentsAskOneCIntentRoutingTests
         Assert.False(DocumentsController.IsOneCIntent(question));
 
     [Fact]
-    public async Task Ask_WithOneCIntent_CompactsPromptAndSendsFocusedOneCTools()
+    public async Task Ask_WithOneCIntent_SkipsQdrantAndSendsFocusedOneCTools()
     {
         var search = new RecordingSearchService(BuildSources(5));
         var chat = new CapturingChatClient();
@@ -63,9 +64,11 @@ public sealed class DocumentsAskOneCIntentRoutingTests
 
             var body = await response.Content.ReadFromJsonAsync<AskResponse>();
             Assert.NotNull(body);
-            // Компактный контекст: не более двух чанков вместо пяти.
-            Assert.InRange(search.LastTopK, 1, 2);
-            Assert.Equal(2, body.Sources.Count);
+            // 1C-интент: embedding + Qdrant не вызываются, sources пуст, нерелевантные
+            // документные чанки не попадают ни в промпт, ни в UI-карточки источников.
+            Assert.Equal(0, search.Calls);
+            Assert.Equal(0, search.LastTopK);
+            Assert.Empty(body.Sources);
 
             Assert.NotNull(chat.LastOptions);
             var toolNames = Assert.IsAssignableFrom<IList<AITool>>(chat.LastOptions!.Tools)
@@ -95,19 +98,27 @@ public sealed class DocumentsAskOneCIntentRoutingTests
             // 4096 токенов иначе обрезается на <think> и не успевает сформировать tool_calls.
             Assert.Contains("1C:Enterprise warehouse / equipment request task", system);
             Assert.Contains("create_1c_purchase_request", system);
+            Assert.Contains("create_1c_issue_request", system);
+            Assert.Contains("COMPLETE THE WORKFLOW IN THE SAME TURN", system);
+            Assert.Contains("in the same turn", system);
+            // Цепочка «остаток → черновик» должна доводиться до tool_call в том же ходе,
+            // а итоговый ответ обязан содержать номер черновика, код, количество и статус.
+            Assert.Contains("ЗК-000001", system);
+            Assert.Contains("000000018", system);
+            Assert.Contains("equipment code", system);
+            Assert.Contains("quantity", system);
+            Assert.Contains("Черновик", system);
+            Assert.Contains("[1С]", system);
             Assert.Contains("strictly in Russian", system);
             Assert.True(system.Length < 2000, $"1C-промпт должен быть компактным, длина {system.Length}.");
             Assert.DoesNotContain("DO NOT reply with a one-line refusal", system);
             Assert.DoesNotContain("petroleum engineering knowledge", system);
 
             var user = sent.Last(message => message.Role == ChatRole.User).Text;
-            Assert.Contains("VOLVE/Heading0", user);
-            Assert.Contains("VOLVE/Heading1", user);
-            Assert.DoesNotContain("VOLVE/Heading2", user);
-            Assert.DoesNotContain("VOLVE/Heading4", user);
-            // Каждый чанк обрезан до 600 символов: длинный текст в промпт не попадает.
-            Assert.Contains(new string('x', 600), user);
-            Assert.DoesNotContain(new string('x', 601), user);
+            Assert.Contains(OneCQuestion, user);
+            // Ни одного чанка Qdrant (и блока Context) в промпт 1C-интента не попадает.
+            Assert.DoesNotContain("Context:", user);
+            Assert.DoesNotContain("VOLVE/Heading", user);
         }
         finally
         {
@@ -207,6 +218,8 @@ public sealed class DocumentsAskOneCIntentRoutingTests
 
         public int LastTopK { get; private set; }
 
+        public int Calls { get; private set; }
+
         public Task<IReadOnlyList<DocumentSearchResult>> SearchAsync(
             string query,
             int topK = 5,
@@ -214,6 +227,7 @@ public sealed class DocumentsAskOneCIntentRoutingTests
             float? scoreThreshold = 0.48f,
             CancellationToken cancellationToken = default)
         {
+            Calls++;
             LastTopK = topK;
             return Task.FromResult<IReadOnlyList<DocumentSearchResult>>(
                 _results.Take(Math.Max(0, topK)).ToList());

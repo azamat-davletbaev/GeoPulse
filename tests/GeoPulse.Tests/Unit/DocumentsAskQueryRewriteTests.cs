@@ -126,7 +126,7 @@ public sealed class DocumentsAskQueryRewriteTests
     }
 
     [Fact]
-    public async Task Ask_OneCIntent_DoesNotRewriteEvenWithFieldAndHistory()
+    public async Task Ask_OneCIntent_DoesNotRewriteAndSkipsSearchEvenWithFieldAndHistory()
     {
         var search = new RecordingSearchService();
         var rewriter = new RecordingQueryRewriter(RewrittenQuery);
@@ -152,7 +152,9 @@ public sealed class DocumentsAskQueryRewriteTests
 
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             Assert.Equal(0, rewriter.Calls);
-            Assert.Equal(question, search.LastQuery);
+            // 1C-интент не обращается к Qdrant: поиск не выполняется вовсе.
+            Assert.Equal(0, search.Calls);
+            Assert.Null(search.LastQuery);
         }
         finally
         {
@@ -195,6 +197,8 @@ public sealed class DocumentsAskQueryRewriteTests
     {
         public string? LastQuery { get; private set; }
 
+        public int Calls { get; private set; }
+
         public Task<IReadOnlyList<DocumentSearchResult>> SearchAsync(
             string query,
             int topK = 5,
@@ -202,6 +206,7 @@ public sealed class DocumentsAskQueryRewriteTests
             float? scoreThreshold = 0.48f,
             CancellationToken cancellationToken = default)
         {
+            Calls++;
             LastQuery = query;
             return Task.FromResult<IReadOnlyList<DocumentSearchResult>>(Array.Empty<DocumentSearchResult>());
         }
