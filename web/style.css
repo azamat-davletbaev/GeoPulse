@@ -1923,7 +1923,7 @@ a:hover {
   font-weight: 700;
   letter-spacing: 0.06em;
   line-height: 1.6;
-  cursor: help;
+  cursor: default;
 }
 
 .well-type-badge.is-op {
@@ -2139,7 +2139,7 @@ a:hover {
   background: rgba(17, 29, 46, 0.8);
   color: var(--text);
   line-height: 1.35;
-  cursor: help;
+  cursor: default;
 }
 
 .chat-source-text {
@@ -2195,7 +2195,7 @@ a:hover {
   font-size: 11px;
   font-weight: 600;
   overflow-wrap: anywhere;
-  cursor: help;
+  cursor: default;
 }
 
 .cite-badge.cite-doc {
