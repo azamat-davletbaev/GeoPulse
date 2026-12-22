@@ -18,13 +18,13 @@
 
 | Понятие | Как представлено в решении |
 | --- | --- |
-| Месторождение | Поле `field` в `wells` (`NPD_FIELD_NAME` из Excel). В датасете — одно месторождение Volve, поэтому отдельной таблицы месторождений нет. |
+| Месторождение | Volve — поле `field` в `wells` (`NPD_FIELD_NAME` из Excel); SODIR — справочник `sodir_fields` с контуром `geometry_geojson`. |
 | Скважина / ствол | Строка в `wells`. В Volve одна запись = один ствол (`NPD_WELL_BORE_CODE`), поэтому «скважина» и «ствол» в коде не различаются: `Well`, `WellId`, `npdWellBoreCode`. |
 | Натуральный ключ | `npdWellBoreCode` — код ствола в Норвежском нефтяном директорате. Уникален (`IX_wells_npd_well_bore_code`), используется в URL API и в ключе сообщений Kafka. |
 | Тип скважины | `type` — самое частое значение `WELL_TYPE` (`OP` — добывающая, `WI` — нагнетательная). |
 | Суточная добыча | Строка в `daily_production` / `gp.production_daily`: дата + 13 числовых показателей. |
 | Помесячная добыча | Агрегат считается на лету из `gp.production_daily` (FINAL): сумма объёмов и `count()` суток за (скважина, год, месяц); предвычисленной таблицы нет (ADR-016). |
-| Устье | Координаты WGS84 в `well_locations` (широта/долгота) — для маркера на карте. |
+| Устье | Координаты WGS84 в `well_locations`: для Volve — 1:1 к `wells`, для SODIR — `source_system = 'sodir'`, `external_id = npdidWellbore`. |
 | Траектория | Замеры в `well_trajectories` (MD, TVD, зенитный угол, азимут, Easting/Northing в ED50/UTM31N) — ломаная на карте. |
 | Забой | `well_trajectory_meta.td_md` / `td_tvd` — из заголовка выгрузки (`Bottom Hole MD/TVD`). |
 | Обводнённость (WaterCut) | Расчётная величина, в БД не хранится. |
@@ -111,14 +111,22 @@ private static double SharePct(double oil, double totalOil)
 
 Уникальный индекс `IX_daily_production_well_id_date` по (`well_id`, `date`) — на него опирается идемпотентный `ON CONFLICT (well_id, date) DO NOTHING`.
 
-### 2.3 `well_locations` (миграция `20261102182938_AddWellLocations`)
+### 2.3 `well_locations` (миграции `20261102182938_AddWellLocations`, `20261215141503_AddSodirWellLocations`)
 
 | Колонка | Тип | Ограничения |
 | --- | --- | --- |
-| `well_id` | `integer` | PK и FK → `wells.id`, `fk_well_locations_wells`, `ON DELETE CASCADE` (связь 1:1) |
+| `id` | `integer` | PK, identity (`IdentityByDefaultColumn`) |
+| `well_id` | `integer` | NULL, FK → `wells.id`, `fk_well_locations_wells`, `ON DELETE CASCADE`; уникальный индекс `IX_well_locations_well_id` (для Volve — 1:1, для SODIR — NULL) |
+| `source_system` | `character varying(32)` | NOT NULL, по умолчанию `volve` (`volve` / `sodir`) |
+| `external_id` | `character varying(64)` | NULL — код ствола SODIR (`npdidWellbore`) |
+| `well_name` | `character varying(128)` | NULL |
+| `field_name` | `character varying(128)` | NULL |
+| `well_purpose` | `character varying(64)` | NULL |
 | `latitude` | `double precision` | NOT NULL (WGS84, градусы) |
 | `longitude` | `double precision` | NOT NULL (WGS84, градусы) |
 | `source` | `text` | NOT NULL — файл-источник и преобразование |
+
+Таблица объединяет устья Volve и SODIR; для SODIR идемпотентность обеспечивает частичный уникальный индекс `IX_well_locations_source_system_external_id` по (`source_system`, `external_id`) `WHERE external_id IS NOT NULL`. В `CoreDbContext` связь 1:1 с `wells` сохранена для Volve, строки SODIR имеют `well_id = NULL`.
 
 ### 2.4 `well_trajectories` (миграция `20261103070827_AddWellTrajectories`)
 
@@ -188,7 +196,7 @@ PK (`well_id`, `md`) — на неё опирается `ON CONFLICT (well_id, m
 
 ## 3. Схема ClickHouse
 
-База — `gp`. Обе таблицы создаются самим сервисом: `ClickHouseSchema` (`src/GeoPulse.ClickHouse/ClickHouseSchema.cs`) содержит DDL базы и таблиц, а `ClickHouseSchema.EnsureAsync` выполняет `CREATE DATABASE IF NOT EXISTS gp` и `CREATE TABLE IF NOT EXISTS` при старте `CHIngest`, поэтому отдельного DDL-файла в репозитории нет.
+База — `gp`. Все три таблицы создаются самим сервисом: `ClickHouseSchema` (`src/GeoPulse.ClickHouse/ClickHouseSchema.cs`) содержит DDL базы и таблиц, а `ClickHouseSchema.EnsureAsync` выполняет `CREATE DATABASE IF NOT EXISTS gp` и `CREATE TABLE IF NOT EXISTS` при старте `CHIngest`, поэтому отдельного DDL-файла в репозитории нет.
 
 ### 3.1 `gp.production_daily`
 
@@ -239,18 +247,18 @@ ENGINE = ReplacingMergeTree ORDER BY (npd_information_carrier, year, month)
 | `oe_net_mill_sm3` | `Float64` (нефтяной эквивалент, млн Sm³) |
 | `produced_water_mill_sm3` | `Float64` (вода, млн Sm³) |
 
-Заполняется `SodirCHIngestWorker` из событий `sodir.field.production.monthly` (CSV `field_production_monthly.csv`). Дедупликация `ReplacingMergeTree` — по ключу сортировки (`npd_information_carrier`, `year`, `month`). `null` из события записывается как `0` (`Float(null) → "0"`), поэтому «нет данных» и «ноль» в ClickHouse неразличимы. В API таблица не участвует: SODIR-добыча адресуется по information carrier (месторождение/открытие), а не по стволам.
+Заполняется `SodirCHIngestWorker` из событий `sodir.field.production.monthly` (CSV `field_production_monthly.csv`). Дедупликация `ReplacingMergeTree` — по ключу сортировки (`npd_information_carrier`, `year`, `month`). `null` из события записывается как `0` (`Float(null) → "0"`), поэтому «нет данных» и «ноль» в ClickHouse неразличимы. В REST API `/api/*` таблица не участвует: SODIR-добыча адресуется по information carrier (месторождение/открытие), а не по стволам. MCP-инструмент `get_production_metrics` читает её через порт `ISodirProductionReader` (адаптер `SodirProductionReader`, поиск по `carrier_name` без учёта регистра, `FINAL`).
 
 ## 4. Топики Kafka
 
-| Топик | Назначение | Партиции | Ключ сообщения |
-| --- | --- | --- | --- |
-| `production-daily` | все события пайплайна: `well.registered`, `well.trajectory`, `production.daily` | 3 в проде (`KAFKA_NUM_PARTITIONS: 3`, `TOPIC_PARTITIONS=3` в `deploy.sh`), 1 в `docker-compose.yml` | строка `npdWellBoreCode` |
-| `production-daily-dlq` | сообщения, которые не удалось обработать | те же правила (автосоздание) | тот же ключ, что у исходного сообщения |
+| Топик |
+| --- |
+| `production-daily` |
+| `production-daily-dlq` |
+| `sodir-ingest` |
+| `sodir-ingest-dlq` |
 
-Стратегия ключа: ключ = код ствола, поэтому все события одной скважины идут в одну партицию и обрабатываются в порядке публикации (`well.registered` → `well.trajectory` → `production.daily`). Подробнее — `docs/architecture.md`, раздел 4.
-
-Имена топиков задаются конфигурацией: `Kafka:Topic` / `Kafka:DlqTopic` в `appsettings.json` (`Consumer`, `CHIngest`, `Ingestion.Service`) и `Kafka__Topic` / `Kafka__DlqTopic` в `docker-compose.prod.yml`. Настройки брокера — `KAFKA_DEFAULT_REPLICATION_FACTOR=1`, `KAFKA_AUTO_CREATE_TOPICS_ENABLE=true`.
+Назначение, producers/consumers, партиции и ключ сообщения — в [docs/architecture.md, §4](architecture.md).
 
 ## 5. Источник данных: датасет Volve
 
@@ -340,7 +348,7 @@ ENGINE = ReplacingMergeTree ORDER BY (npd_information_carrier, year, month)
 1. **Строки и колонки Excel.** Прогоном ingestion подтверждено 15 634 строки данных (в логе «Прочитано строк: 15634», пустых ключей — 0). Парсер адресует колонки по именам и читает ровно 19 колонок листа `Daily Production Data` (полный перечень — в разделе 5.2); прочие колонки файла (`AVG_CHOKE_UOM`, `FLOW_KIND`, коды месторождения/объекта и т.п.) не используются.
 2. **Сопоставление траекторий.** Файл `*_ACTUAL` ищется в `WellWellbore/**`, причём имя **родительского каталога** ствола должно совпасть с `NPD_WELL_BORE_NAME` после замены `/` → `_` (`NormalizeWellName`). Если имя расходится — траектория не загружается, в лог пишется предупреждение, событие `well.trajectory` не публикуется.
 3. **Тип скважины (мода `WELL_TYPE`).** Берётся самое частое значение по строкам скважины: `counts.OrderByDescending(pair => pair.Value).First().Key`. При равенстве частот результат не детерминирован — `ThenBy` нет, победитель зависит от порядка перечисления словаря.
-4. **Координаты устьев.** Для Volve — статический сид `sql/seed_well_locations.sql` на 7 стволов (коды 5693, 7405, 5351, 5599, 5769, 7078, 7289); автоматического извлечения `Surface Latitude/Longitude` в коде нет. Для SODIR координаты извлекаются из CSV (`wlbNsDecDeg`/`wlbEwDecDeg`) и пересчитываются ED50 → WGS84 в `sodir_wellbores` — сид не нужен.
+4. **Координаты устьев.** Для Volve — статический сид `sql/seed_well_locations.sql` на 7 стволов (коды 5693, 7405, 5351, 5599, 5769, 7078, 7289); автоматического извлечения `Surface Latitude/Longitude` в коде нет. Для SODIR координаты извлекаются из CSV (`wlbNsDecDeg`/`wlbEwDecDeg`), пересчитываются ED50 → WGS84 и пишутся в `sodir_wellbores` и `well_locations` (`source_system = 'sodir'`) — сид не нужен.
 5. **Устье и первая точка траектории.** Устье берётся из `well_locations` (сид), первая точка траектории — из WITSML-выгрузки в `well_trajectories`. Это два независимых источника, совпадение в коде не проверяется.
 6. **`days_count` в агрегате.** Это `count()` строк `gp.production_daily` (FINAL), а не число суток с `on_stream_hrs > 0`. Строки с нулевыми объёмами увеличивают «дней с данными», но не «дней работы». Поведение осознанное: показатель отражает число суточных записей, попавших в агрегат.
 
@@ -349,10 +357,11 @@ ENGINE = ReplacingMergeTree ORDER BY (npd_information_carrier, year, month)
 | Хранилище | Что хранит | Ключ |
 | --- | --- | --- |
 | PostgreSQL `sodir_wellbores` | справочник стволов (development + exploration): имя, оператор, лицензия, поле, статус, TVD/MD, глубина воды, координаты WGS84 | `npd_well_bore_code` (уникальный) |
+| PostgreSQL `well_locations` | устья стволов SODIR (WGS84), объединены с Volve (`source_system = 'sodir'`, `external_id = npdidWellbore`) | частичный уникальный `(source_system, external_id)` |
 | PostgreSQL `sodir_licences` | справочник лицензий (`licence.csv`) + геометрия активных лицензий `geometry_geojson jsonb` (GeoJSON WGS84, `map_licences.csv`) | `npdid_licence` (уникальный) |
 | PostgreSQL `sodir_fields` | справочник месторождений (`field.csv`) + контуры `geometry_geojson jsonb` (GeoJSON WGS84, `map_fields.csv`) | `npdid_field` (уникальный) |
 | ClickHouse `gp.field_production_monthly` | помесячная добыча по information carrier: нефть/NGL/конденсат/OE/вода (млн Sm³), газ (млрд Sm³) | `(npd_information_carrier, year, month)` |
-| Qdrant `geopulse_docs` | чанки описаний месторождений из `field_description.csv` (и будущие PDF/XML-отчёты), вектор 1024d (`bge-m3`) | `source_ref` в payload, PointId = UUID от `source_ref` |
+| Qdrant `geopulse_docs` | чанки описаний месторождений из `field_description.csv` и текстовых отчётов Volve (`--source reports`), вектор 1024d (`bge-m3`) | `source_ref` в payload, PointId = UUID от `source_ref` |
 
 Маппинг колонок (фактические заголовки CSV):
 
@@ -366,6 +375,6 @@ ENGINE = ReplacingMergeTree ORDER BY (npd_information_carrier, year, month)
 | Объёмы | — | `prfPrdOilNetMillSm3`, `prfPrdGasNetBillSm3`, `prfPrdNGLNetMillSm3`, `prfPrdCondensateNetMillSm3`, `prfPrdOeNetMillSm3`, `prfPrdProducedWaterInFieldMillSm3` | — |
 | Текст | — | — | `fldDescriptionHeading`, `fldDescriptionText` |
 
-Геометрии (`map_licences.csv`, `map_fields.csv`): CRS — ED50 geographic (`prlAreaCurrent.prj` / `fldArea.prj`), WKT-колонки `prlAreaGeometryWKT` / `fldAreaGeometryWKT`, ключи `prlNpdidLicence` / `fldNpdidField`. Активность лицензии — `prlStatus == "ACTIVE"`. API отдаёт слои как GeoJSON `FeatureCollection` (WGS84): `GET /api/sodir/licences`, `GET /api/sodir/fields`.
+Геометрии (`map_licences.csv`, `map_fields.csv`): CRS — ED50 geographic (`prlAreaCurrent.prj` / `fldArea.prj`), WKT-колонки `prlAreaGeometryWKT` / `fldAreaGeometryWKT`, ключи `prlNpdidLicence` / `fldNpdidField`. Активность лицензии — `prlStatus == "ACTIVE"`. API отдаёт слои как GeoJSON `FeatureCollection` (WGS84): `GET /api/sodir/licences`, `GET /api/sodir/fields`, `GET /api/sodir/wellbores`.
 
-Последняя сверка с кодом: 2026-12-15
+Последняя сверка с кодом: 2026-12-22

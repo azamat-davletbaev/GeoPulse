@@ -24,3 +24,22 @@
 # Communication
 - Reply in Russian, concisely, without repeating the user's prompt. Start directly with the result.
 - If requirements are ambiguous, ask one clarifying question instead of guessing.
+
+## Documentation map — read only what you need, grep before opening files
+
+| Topic | Where it lives |
+|---|---|
+| MCP tools, full spec | docs/architecture.md §2.3 |
+| Kafka topics, full spec | docs/architecture.md §4 |
+| PostgreSQL schema (columns, types) | docs/domain.md §2 |
+| ClickHouse schema | docs/domain.md §3 |
+| Local run / debug | docs/development.md |
+| Deploy / rollback / ops | docs/runbook.md, DEPLOY.md |
+| RAG & eval methodology | tests/GeoPulse.Tests/RagEval/, docs/rag-eval-report.md |
+
+## Rules
+1. One fact — one place. Detailed specs live in docs/; README keeps a short overview plus a link. Never copy a spec between files.
+2. docs/rag-eval-report.md is a generated benchmark artifact: never edit it, only reference it.
+3. Code is the source of truth for docs. Before changing any number in a doc, verify it in code (migrations, GeopulseToolSet, compose files, ClickHouseSchema.cs).
+4. Docs are human-facing and stay in Russian; prompts, code comments and commit messages — English.
+5. architecture.md is large: use grep and read only the needed section, not the whole file.

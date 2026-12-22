@@ -1,13 +1,18 @@
-bin/
-obj/
-packages/
-artifacts/
-TestResults/
-*.binlog
+# Data and binaries — not needed by agents
 data/
-node_modules/
-dist/
-.git/
-web/vendor/
-src/**/Migrations/*Snapshot.cs
+ml/
+sql/
+*.png
+*.jpg
+*.xlsx
+*.gguf
 *.onnx
+docs/img/
+
+# Observability configs (Prometheus/Grafana/ClickHouse) are edited manually
+observability/
+
+# Vendor static assets of the web client (Leaflet/ECharts)
+web/vendor/
+web/lib/
+web/static/vendor/

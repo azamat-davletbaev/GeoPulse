@@ -41,44 +41,7 @@ ClickHouse (без проектных ссылок) ← CHIngest, WebAPI
 
 ## 2. Потоки данных и событийные пайплайны
 
-### 2.1 Контур Volve (`production-daily`)
-
-```
-data/Volve_Production_data/Volve production data.xlsx (лист "Daily Production Data")
-data/Volve_Well_technical_data/WellWellbore/**/*_ACTUAL   (текстовые WITSML-выгрузки)
-        │  IngestionService.RunAsync()
-        ▼
-Kafka "production-daily"   (ключ = npdWellBoreCode, 3 типа событий в ОДНОМ топике)
-        ├─▶ Consumer  (группа geopulse-consumer)      ──▶ PostgreSQL (точечные данные)
-        ├─▶ CHIngest  (группа geopulse-chingest)      ──▶ ClickHouse gp (сырые события)
-        └─▶ "production-daily-dlq" (ошибочные, заголовки reason/source-topic)
-```
-
-Порядок публикации в `IngestionService` (гарантирует корректный резолв `npdWellBoreCode → well_id`):
-1. `well.registered` — по уникальным кодам, **сортировка по возрастанию кода** (до всех остальных событий);
-2. `well.trajectory` — один event на ствол (сопоставление `*_ACTUAL` по имени родительского каталога, `/`→`_`);
-3. `production.daily` — по строкам Excel.
-
-Ключ сообщения = `npdWellBoreCode` → все события одной скважины идут в одну партицию, порядок внутри скважины сохраняется. Продюсер — `Produce` + `Flush(30s)`, ошибка доставки только логируется. Консьюмеры — `EnableAutoCommit=false`, `AutoOffsetReset=Earliest`, коммит **после** успешной обработки/отправки в DLQ; батч добычи (500) сбрасывается при простое топика (`Consume(250ms)→null`).
-
-### 2.2 Контур SODIR (`sodir-ingest`) + RAG
-
-```
-data/sodir/wellbore_development_all.csv, wellbore_exploration_all.csv,
-          field_production_monthly.csv, field_description.csv
-        │  SodirIngestionService (ED50→WGS84 через CoordinateTransform.Ed50DegreesToWgs84)
-        ▼
-Kafka "sodir-ingest"   (3 типа событий: sodir.wellbore / sodir.field.production.monthly / sodir.field.description)
-        ├─▶ SodirConsumerWorker   (группа geopulse-sodir-consumer)  ──▶ PostgreSQL sodir_wellbores
-        │      (события добычи/описаний просто подтверждает — их пишет CHIngest)
-        └─▶ SodirCHIngestWorker   (группа geopulse-sodir-chingest)
-                ├─▶ ClickHouse gp.field_production_monthly
-                └─▶ Qdrant geopulse_docs (чанкинг + эмбеддинги, идемпотентный upsert)
-```
-
-Контуры **не пересекаются**: два отдельных топика, два отдельных классификатора (`EventClassifier` жёстко привязан к Volve, `SodirEventClassifier` — к SODIR), четыре consumer-группы. Оба топика создаются `TopicProvisioner` при старте консьюмеров (ADR-015: Kafka KIP-361 не создаёт топик по подписке).
-
-**Конверт события** — единый (`Core/Events`): `{eventType, schemaVersion, data}`, camelCase, `schemaVersion=1`. Ошибки → DLQ с причинами из `DlqReasons` (общий реестр: `well.not.found`, `unknown.well`, `unparseable.json`, `unknown.schemaVersion:<v>`, `unparseable.*.event`, `unknown.eventType:<t>` и т.д.). Формат DLQ: оригинальные key/value + заголовки `reason` и `source-topic`.
+Потоки данных, порядок публикации, ключ сообщения, конверт события, DLQ и партиционирование описаны в [docs/architecture.md §1 и §4](architecture.md); в этом аудите они не дублируются.
 
 ---
 
@@ -221,3 +184,5 @@ DDL создаётся `ClickHouseSchema.EnsureAsync` из кода (отдел�
 **Охват проверки:** сверены все 9 csproj, `GeoPulse.slnx`, оба compose-файла, `Caddyfile`, `deploy.sh` (начало), `.env.example`, `observability/*`, `ml/train_forecast.py`, `sql/seed_well_locations.sql`, все ключевые `*.cs` по пайплайну (ingestion, consumer, chingest, messaging, clickhouse, AI, WebAPI/Program+Controllers+Forecast+Analytics+Reports), `web/*.js` (вызовы API), `.github/workflows/pipeline.yml`, а также `docs/*` (architecture/domain/decisions/features) — документация в целом согласуется с кодом, расхождения зафиксированы выше. Контрольные числа датасета (из docs): 15 634 суточных строки, 7 скважин, 526 помесячных агрегатов, `totalOilVol ≈ 10 037 080.61 м³`.
 
 Сборку/тесты в рамках read-only-аудита не запускал (это изменяющая состояние операция). Если нужно, могу после переключения в Act-режим прогнать `dotnet build && dotnet test` для живой валидации — либо точечно разобрать любой из пунктов «Пробелы» глубже.
+
+Последняя сверка с кодом: 2026-12-22 (раздел 2 приведён к ссылке на docs/architecture.md; остальные разделы — исторический срез аудита)
